@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MA Personal CRM</title>
+<meta name="theme-color" content="#2346d8">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+<div id="bootsplash" role="status" aria-live="polite">
+  <div class="bx">
+    <div class="ring"></div>
+    <b id="bootTitle">Loading your CRM…</b>
+    <p id="bootMsg">Connecting to local database</p>
+  </div>
+</div>
+
+<div id="appShell" hidden>
+  <div class="app">
+    <aside class="side">
+      <div class="brand">
+        <img class="bLogo" src="/icons/icon-192.png" alt="">
+        <div>
+          <b class="bName">MA Personal CRM</b>
+          <small>Personal AI CRM</small>
+        </div>
+      </div>
+      <nav class="nav" id="snav" aria-label="Primary"></nav>
+      <div class="sfoot">
+        <button data-act="quickVoice" title="Voice AI Assistant">
+          <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3M8 22h8"/></svg>
+          <span class="lbl">Voice AI Agent</span>
+        </button>
+        <p class="note" id="dbStatusNote">Connected to local SQLite database.</p>
+      </div>
+    </aside>
+
+    <div class="mainc">
+      <header class="top">
+        <div class="mbrand">
+          <img class="bLogo" src="/icons/icon-192.png" alt="">
+          <b class="bName">MA Personal CRM</b>
+        </div>
+        <div class="ttl">
+          <h1 id="ptitle">
+            <span class="crumb" id="pcrumb">Personal CRM</span>
+            <span id="ptxt">Dashboard</span>
+          </h1>
+        </div>
+        <div class="top-acts">
+          <button class="btn sm voice-pill" data-act="quickVoice" title="Talk to AI Assistant">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3M8 22h8"/></svg>
+            <span class="hide-sm">Voice AI</span>
+          </button>
+          <button class="btn pri addbtn" data-act="addTask">
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            New Task
+          </button>
+        </div>
+        <div class="prof">
+          <button class="pbtn" id="pbtn" aria-haspopup="menu" aria-expanded="false">
+            <img class="aAv" id="aAv" alt="">
+            <span class="aName" id="aName">Muhammad Anas</span>
+            <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="dd" id="dd" role="menu">
+            <div class="who">
+              <img class="aAv" id="aAvDd" alt="">
+              <div>
+                <b class="aName" id="aNameDd">Muhammad Anas</b>
+                <small id="tzLabel">Asia/Karachi</small>
+              </div>
+            </div>
+            <button data-act="addTask" role="menuitem"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Quick-add task</button>
+            <button data-act="addReminder" role="menuitem"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4"/></svg>Quick-add reminder</button>
+            <button data-act="addNote" role="menuitem"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></svg>Quick-add note</button>
+            <button data-act="goSettings" role="menuitem"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings &amp; Gemini API</button>
+          </div>
+        </div>
+      </header>
+
+      <div id="reminderBanner" hidden></div>
+      <main id="view"></main>
+    </div>
+  </div>
+  <nav class="bnav" id="bnav" aria-label="Mobile navigation"></nav>
+  <button class="btn pri fab" data-act="addTask" aria-label="New Task">
+    <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    Task
+  </button>
+</div>
+
+<div id="modals"></div>
+<div id="toasts" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
+<script src="/js/core.js" defer></script>
+<script src="/js/views.js" defer></script>
+<script src="/js/modals.js" defer></script>
+<script src="/js/ai-voice.js" defer></script>
+<script src="/js/app.js" defer></script>
+</body>
+</html>
