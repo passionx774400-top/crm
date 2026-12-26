@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
+const emailSvc = require('./email');
 const {
   uid,
   getTimezone,
@@ -960,28 +961,40 @@ async function getProductivityStats() {
 /* ===================== SETTINGS & BACKUP ===================== */
 async function getPublicSettings() {
   const s = await store.getSettings();
-  const key = process.env.GEMINI_API_KEY || '';
+  const key = store.cleanEnv(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   const supa = store.getSupabaseEnv();
+  const mail = emailSvc.getEmailStatus();
   return {
     ...s,
     database_mode: store.isSupabaseMode() ? 'supabase' : 'sqlite',
     supabase_configured: supa.configured,
     supabase_url: supa.url || '',
-    gemini_configured: Boolean(key && key.trim().length > 10),
-    gemini_key_masked: key && key.trim().length > 6 ? `${key.slice(0, 4)}••••${key.slice(-4)}` : ''
+    gemini_configured: Boolean(key && key.length > 5),
+    gemini_key_masked: key && key.length > 6 ? `${key.slice(0, 4)}••••${key.slice(-4)}` : '',
+    ...mail
   };
 }
 
 async function updateSettings(updates = {}) {
   const allowed = [
-    'crm_name', 'user_name', 'timezone', 'language', 'theme',
+    'crm_name', 'crm_logo', 'user_name', 'admin_avatar',
+    'timezone', 'language', 'theme',
+    'primary_color', 'sidebar_bg', 'sidebar_text',
     'notifications_enabled', 'sound_enabled', 'sound_tone',
     'voice_enabled', 'voice_auto_speak', 'voice_lang', 'voice_rate',
     'gemini_model'
   ];
+  const colorKeys = ['primary_color', 'sidebar_bg', 'sidebar_text'];
   for (const key of allowed) {
     if (updates[key] !== undefined) {
-      await store.setSetting(key, String(updates[key]));
+      const val = String(updates[key]);
+      if (colorKeys.includes(key) && !/^#[0-9a-fA-F]{6}$/.test(val)) {
+        throw new Error(`Invalid hex color for ${key}`);
+      }
+      if ((key === 'crm_logo' || key === 'admin_avatar') && val && val.length > 400000) {
+        throw new Error('Image is too large. Please upload a smaller image.');
+      }
+      await store.setSetting(key, val);
     }
   }
 

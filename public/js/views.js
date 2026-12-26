@@ -671,25 +671,189 @@
   }
 
   /* ===================== 8. SETTINGS ===================== */
+  const COLOR_PRESETS = [
+    { name: 'Ultramarine', primary: '#2346d8', sideBg: '#0f1322', sideText: '#c9d0de' },
+    { name: 'Emerald Slate', primary: '#0d8a4e', sideBg: '#0d1b16', sideText: '#c7ddd4' },
+    { name: 'Crimson Exec', primary: '#c82829', sideBg: '#1a1114', sideText: '#dfd0d3' },
+    { name: 'Violet Studio', primary: '#6d28d9', sideBg: '#161124', sideText: '#d5cde8' },
+    { name: 'Ocean Teal', primary: '#0284c7', sideBg: '#0c1926', sideText: '#c7d9e8' },
+    { name: 'Midnight Amber', primary: '#b45309', sideBg: '#1c150c', sideText: '#e6d8c5' }
+  ];
+
   async function renderSettings(V) {
     const { settings } = await api('/settings');
     CRM.state.settings = settings;
     const notifPerm = ('Notification' in window) ? Notification.permission : 'unsupported';
+    const authUser = CRM.auth && CRM.auth.user;
+    const isSupaAuth = Boolean(CRM.auth && CRM.auth.configured && CRM.auth.supabase);
+    const activeSec = CRM.state.settingsTab || 'all';
+    const show = sec => activeSec === 'all' || activeSec === sec;
+
+    const tabs = [
+      ['all', 'All Sections'],
+      ['general', 'General'],
+      ['profile', 'Admin Profile'],
+      ['branding', 'CRM Branding'],
+      ['appearance', 'Appearance & Colors'],
+      ['security', 'Security & Password'],
+      ['email', 'Email'],
+      ['ai', 'AI & Gemini']
+    ];
+
+    const curAvatar = settings.admin_avatar || CRM.initialsImg((authUser && authUser.name) || settings.user_name || 'A', settings.primary_color || '#2346d8');
+    const curLogo = settings.crm_logo || '/icons/icon-192.png';
 
     V.innerHTML = `<div class="fade">
       <div class="hero">
-        <div><h2>Settings</h2><p>Configure Gemini AI, voice assistant, notifications, timezone, theme, and backups</p></div>
+        <div><h2>Admin Settings &amp; CRM Customization</h2><p>Manage profile, branding, colors, security, email, Gemini AI, and backups</p></div>
       </div>
+
+      <div class="set-tabs" id="setTabs" role="tablist">
+        ${tabs.map(([k, lbl]) => `<button type="button" class="${activeSec === k ? 'on' : ''}" data-sec="${k}">${lbl}</button>`).join('')}
+      </div>
+
       <div class="dash-grid">
         <div class="stack-col">
-          <div class="card">
+          ${show('profile') ? `<div class="card">
+            <div class="ch"><h2>Admin Profile</h2>${isSupaAuth ? `<span class="pill ok">Supabase Auth</span>` : `<span class="pill">Local Mode</span>`}</div>
+            <form class="cb" id="profSetForm">
+              <div class="img-prev-row">
+                <img src="${esc(curAvatar)}" id="avPreview" class="round" alt="Admin avatar">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <label class="btn sm" style="cursor:pointer">${I('ul')} Upload Photo<input type="file" id="avFile" accept="image/*" hidden></label>
+                  <button class="btn sm ghost" type="button" id="avRemoveBtn">Remove</button>
+                </div>
+              </div>
+              <div class="g2">
+                <label class="f"><span>Administrator Display Name</span><input name="user_name" value="${esc((authUser && authUser.name) || settings.user_name || '')}" required></label>
+                <label class="f"><span>Email Address</span><input name="email" type="email" value="${esc((authUser && authUser.email) || '')}" ${isSupaAuth ? '' : 'disabled placeholder="Available in Supabase Auth mode"'}></label>
+              </div>
+              <p class="hint" style="margin-bottom:12px">${isSupaAuth ? 'Changing your email sends a confirmation link to the new address via Supabase Auth.' : 'Connect Supabase Auth to manage email login.'}</p>
+              <button class="btn pri" type="submit" id="saveProfBtn">${I('check')} Save Admin Profile</button>
+            </form>
+          </div>` : ''}
+
+          ${show('branding') ? `<div class="card">
+            <div class="ch"><h2>CRM Branding</h2></div>
+            <form class="cb" id="brandSetForm">
+              <div class="img-prev-row">
+                <img src="${esc(curLogo)}" id="logoPreview" alt="CRM logo">
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <label class="btn sm" style="cursor:pointer">${I('ul')} Upload CRM Logo<input type="file" id="logoFile" accept="image/*" hidden></label>
+                  <button class="btn sm ghost" type="button" id="logoResetBtn">Reset Default</button>
+                </div>
+              </div>
+              <label class="f"><span>CRM Application Name</span><input name="crm_name" maxlength="50" value="${esc(settings.crm_name || 'MA Personal CRM')}" required></label>
+              <p class="hint" style="margin-bottom:12px">Updates browser tab title, sidebar, login screen, and app icon permanently.</p>
+              <button class="btn pri" type="submit">${I('check')} Save Branding</button>
+            </form>
+          </div>` : ''}
+
+          ${show('appearance') ? `<div class="card">
+            <div class="ch"><h2>Appearance &amp; Colors</h2><span class="pill acc">Live Preview</span></div>
+            <form class="cb" id="appearSetForm">
+              <div style="font-size:13px;font-weight:600;color:var(--ink2);margin-bottom:8px">Preset Themes</div>
+              <div class="preset-grid">
+                ${COLOR_PRESETS.map((p, i) => `<button type="button" class="preset-btn" data-preset="${i}"><span class="preset-dots"><i style="background:${p.primary}"></i><i style="background:${p.sideBg}"></i></span><span>${p.name}</span></button>`).join('')}
+              </div>
+              <div class="g3">
+                <label class="f"><span>Primary / Accent Color</span><div class="color-field"><input type="color" name="primary_color" value="${esc(settings.primary_color || '#2346d8')}"><input type="text" id="pcHex" value="${esc(settings.primary_color || '#2346d8')}" readonly></div></label>
+                <label class="f"><span>Sidebar Background</span><div class="color-field"><input type="color" name="sidebar_bg" value="${esc(settings.sidebar_bg || '#0f1322')}"><input type="text" id="sbHex" value="${esc(settings.sidebar_bg || '#0f1322')}" readonly></div></label>
+                <label class="f"><span>Sidebar Text</span><div class="color-field"><input type="color" name="sidebar_text" value="${esc(settings.sidebar_text || '#c9d0de')}"><input type="text" id="stHex" value="${esc(settings.sidebar_text || '#c9d0de')}" readonly></div></label>
+              </div>
+              <label class="f"><span>Color Mode</span><select name="theme">
+                <option value="light"${settings.theme !== 'dark' ? ' selected' : ''}>Light Mode</option>
+                <option value="dark"${settings.theme === 'dark' ? ' selected' : ''}>Dark Mode</option>
+              </select></label>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <button class="btn pri" type="submit">${I('check')} Save Appearance</button>
+                <button class="btn" type="button" id="resetAppearBtn">Reset Preview</button>
+              </div>
+            </form>
+          </div>` : ''}
+
+          ${show('general') ? `<div class="card">
+            <div class="ch"><h2>General Settings, Voice &amp; Backup</h2></div>
+            <form class="cb" id="genSetForm">
+              <div class="g2">
+                <label class="f"><span>Timezone</span><select name="timezone">
+                  ${['Asia/Karachi', 'UTC', 'Asia/Dubai', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Riyadh'].map(tz =>
+                    `<option value="${tz}"${settings.timezone === tz ? ' selected' : ''}>${tz}</option>`).join('')}
+                </select></label>
+                <label class="f"><span>AI Language Preference</span><select name="language">
+                  <option value="auto"${settings.language === 'auto' ? ' selected' : ''}>Auto-detect (English / Urdu / Roman Urdu)</option>
+                  <option value="en"${settings.language === 'en' ? ' selected' : ''}>English</option>
+                  <option value="ur"${settings.language === 'ur' ? ' selected' : ''}>Urdu (اردو)</option>
+                  <option value="roman_ur"${settings.language === 'roman_ur' ? ' selected' : ''}>Roman Urdu</option>
+                </select></label>
+              </div>
+              <label class="sw"><input type="checkbox" name="notifications_enabled"${settings.notifications_enabled !== 'false' ? ' checked' : ''}><span class="tg"></span><span class="tx">Browser Push Notifications (${esc(notifPerm)})</span></label>
+              <label class="sw"><input type="checkbox" name="sound_enabled"${settings.sound_enabled !== 'false' ? ' checked' : ''}><span class="tg"></span><span class="tx">Reminder Sound Chime</span></label>
+              <label class="sw"><input type="checkbox" name="voice_auto_speak"${settings.voice_auto_speak !== 'false' ? ' checked' : ''}><span class="tg"></span><span class="tx">Speak AI Replies Aloud (Text-to-Speech)</span></label>
+              <div class="g2" style="margin-top:10px">
+                <label class="f"><span>Voice Recognition Language</span><select name="voice_lang">
+                  <option value="en-US"${settings.voice_lang === 'en-US' ? ' selected' : ''}>English (en-US)</option>
+                  <option value="ur-PK"${settings.voice_lang === 'ur-PK' ? ' selected' : ''}>Urdu / Roman Urdu (ur-PK)</option>
+                  <option value="en-GB"${settings.voice_lang === 'en-GB' ? ' selected' : ''}>English UK (en-GB)</option>
+                </select></label>
+                <label class="f"><span>Speech Rate</span><input type="number" step="0.1" min="0.6" max="1.6" name="voice_rate" value="${esc(settings.voice_rate || '1.0')}"></label>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+                <button class="btn pri" type="submit">${I('check')} Save General Settings</button>
+                <button class="btn" type="button" id="testSoundBtn">${I('vol')} Test Chime</button>
+                ${notifPerm !== 'granted' && notifPerm !== 'unsupported' ? `<button class="btn" type="button" id="askNotifBtn">${I('bell')} Request Permission</button>` : ''}
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line2)">
+                <button class="btn" type="button" id="exportBackupBtn">${I('dl')} Export Backup (JSON)</button>
+                <label class="btn" style="cursor:pointer">${I('ul')} Restore Backup<input type="file" id="restoreFile" accept="application/json" hidden></label>
+              </div>
+            </form>
+          </div>` : ''}
+        </div>
+
+        <div class="stack-col">
+          ${show('security') ? `<div class="card">
+            <div class="ch"><h2>Security &amp; Password</h2></div>
+            <form class="cb" id="pwSetForm">
+              ${isSupaAuth ? `
+                <label class="f"><span>Current Password</span><input type="password" name="current_pw" autocomplete="current-password" placeholder="Required to confirm it's you" required></label>
+                <div class="g2">
+                  <label class="f"><span>New Password</span><input type="password" name="new_pw" minlength="6" autocomplete="new-password" required></label>
+                  <label class="f"><span>Confirm New Password</span><input type="password" name="confirm_pw" minlength="6" autocomplete="new-password" required></label>
+                </div>
+                <p class="err" id="pwSetErr" style="margin-bottom:10px"></p>
+                <div style="display:flex;gap:10px;flex-wrap:wrap">
+                  <button class="btn pri" type="submit" id="savePwBtn">${I('check')} Change Password</button>
+                  <button class="btn" type="button" id="sendResetEmailBtn">Send Reset Email</button>
+                  <button class="btn danger" type="button" data-act="logout">Sign Out</button>
+                </div>
+              ` : `<p class="hint">Password management is handled by Supabase Auth when Supabase is configured.</p>`}
+            </form>
+          </div>` : ''}
+
+          ${show('email') ? `<div class="card">
             <div class="ch">
-              <h2>Gemini AI Configuration</h2>
+              <h2>Email Configuration (SMTP)</h2>
+              <span class="pill ${settings.email_configured ? 'ok' : 'warn'}">${settings.email_configured ? 'Configured (' + esc(settings.email_user_masked) + ')' : 'Not configured'}</span>
+            </div>
+            <div class="cb" style="display:grid;gap:12px">
+              <p class="hint">Reads <code>EMAIL_USER</code> and <code>EMAIL_PASSWORD</code> securely from server environment variables (never exposed to the browser).</p>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                <input type="email" id="testEmailTo" placeholder="Recipient email (defaults to your account email)" style="flex:1;min-width:200px">
+                <button class="btn pri" type="button" id="testEmailBtn">${I('check')} Send Test Email</button>
+              </div>
+              <p class="hint" id="testEmailOut"></p>
+            </div>
+          </div>` : ''}
+
+          ${show('ai') ? `<div class="card">
+            <div class="ch">
+              <h2>AI &amp; Gemini Configuration</h2>
               <span class="pill ${settings.gemini_configured ? 'ok' : 'warn'}">${settings.gemini_configured ? 'Configured (' + esc(settings.gemini_key_masked) + ')' : 'Not configured'}</span>
             </div>
             <form class="cb" id="aiSetForm">
               <label class="f">
-                <span>Gemini API Key <i>· saved securely in server .env (never in browser localStorage)</i></span>
+                <span>Gemini API Key <i>· saved securely on server (never in browser localStorage)</i></span>
                 <input type="password" name="gemini_api_key" placeholder="${settings.gemini_configured ? 'Leave blank to keep existing key' : 'Paste your AIza... Gemini API key'}">
               </label>
               <label class="f">
@@ -704,163 +868,283 @@
               </div>
               <p class="hint" id="testAiOut" style="margin-top:10px"></p>
             </form>
-          </div>
-
-          <div class="card">
-            <div class="ch"><h2>Profile, Language &amp; Timezone</h2></div>
-            <form class="cb" id="genSetForm">
-              <div class="g2">
-                <label class="f"><span>CRM Name</span><input name="crm_name" value="${esc(settings.crm_name || 'MA Personal CRM')}"></label>
-                <label class="f"><span>Your Name</span><input name="user_name" value="${esc(settings.user_name || 'Muhammad Anas')}"></label>
-              </div>
-              <div class="g2">
-                <label class="f"><span>Timezone</span><select name="timezone">
-                  ${['Asia/Karachi', 'UTC', 'Asia/Dubai', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Riyadh'].map(tz =>
-                    `<option value="${tz}"${settings.timezone === tz ? ' selected' : ''}>${tz}</option>`).join('')}
-                </select></label>
-                <label class="f"><span>AI Language Preference</span><select name="language">
-                  <option value="auto"${settings.language === 'auto' ? ' selected' : ''}>Auto-detect (English / Urdu / Roman Urdu)</option>
-                  <option value="en"${settings.language === 'en' ? ' selected' : ''}>English</option>
-                  <option value="ur"${settings.language === 'ur' ? ' selected' : ''}>Urdu (اردو)</option>
-                  <option value="roman_ur"${settings.language === 'roman_ur' ? ' selected' : ''}>Roman Urdu</option>
-                </select></label>
-              </div>
-              <label class="f"><span>Theme</span><select name="theme">
-                <option value="light"${settings.theme !== 'dark' ? ' selected' : ''}>Light (Source Default)</option>
-                <option value="dark"${settings.theme === 'dark' ? ' selected' : ''}>Dark</option>
-              </select></label>
-              <button class="btn pri" type="submit">${I('check')} Save Preferences</button>
-            </form>
-          </div>
-        </div>
-
-        <div class="stack-col">
-          <div class="card">
-            <div class="ch"><h2>Notifications, Sound &amp; Voice</h2></div>
-            <form class="cb" id="nvSetForm">
-              <label class="sw"><input type="checkbox" name="notifications_enabled"${settings.notifications_enabled !== 'false' ? ' checked' : ''}><span class="tg"></span><span class="tx">Browser Push Notifications (${esc(notifPerm)})</span></label>
-              <label class="sw"><input type="checkbox" name="sound_enabled"${settings.sound_enabled !== 'false' ? ' checked' : ''}><span class="tg"></span><span class="tx">Reminder Sound Chime</span></label>
-              <label class="sw"><input type="checkbox" name="voice_auto_speak"${settings.voice_auto_speak !== 'false' ? ' checked' : ''}><span class="tg"></span><span class="tx">Speak AI Replies Aloud (Text-to-Speech)</span></label>
-              <div class="g2" style="margin-top:10px">
-                <label class="f"><span>Voice Recognition Language</span><select name="voice_lang">
-                  <option value="en-US"${settings.voice_lang === 'en-US' ? ' selected' : ''}>English (en-US)</option>
-                  <option value="ur-PK"${settings.voice_lang === 'ur-PK' ? ' selected' : ''}>Urdu / Roman Urdu (ur-PK)</option>
-                  <option value="en-GB"${settings.voice_lang === 'en-GB' ? ' selected' : ''}>English UK (en-GB)</option>
-                </select></label>
-                <label class="f"><span>Speech Rate</span><input type="number" step="0.1" min="0.6" max="1.6" name="voice_rate" value="${esc(settings.voice_rate || '1.0')}"></label>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn pri" type="submit">${I('check')} Save Audio &amp; Voice</button>
-                <button class="btn" type="button" id="testSoundBtn">${I('vol')} Test Chime</button>
-                ${notifPerm !== 'granted' && notifPerm !== 'unsupported' ? `<button class="btn" type="button" id="askNotifBtn">${I('bell')} Request Permission</button>` : ''}
-              </div>
-            </form>
-          </div>
-
-          <div class="card">
-            <div class="ch"><h2>Data Export, Backup &amp; Restore</h2></div>
-            <div class="cb" style="display:grid;gap:12px">
-              <p class="hint">Export your entire SQLite database (tasks, reminders, notes, schedule, diary, settings) as a JSON backup, or restore from a previous backup file.</p>
-              <div style="display:flex;gap:10px;flex-wrap:wrap">
-                <a class="btn pri" href="/api/export" download>${I('dl')} Export Full Backup (JSON)</a>
-                <label class="btn" style="cursor:pointer">${I('ul')} Restore Backup<input type="file" id="restoreFile" accept="application/json" hidden></label>
-              </div>
-            </div>
-          </div>
+          </div>` : ''}
         </div>
       </div>
     </div>`;
 
-    $('#aiSetForm').onsubmit = async e => {
-      e.preventDefault();
-      const F = e.currentTarget;
-      const body = { gemini_model: F.gemini_model.value };
-      if (F.gemini_api_key.value.trim()) body.gemini_api_key = F.gemini_api_key.value.trim();
-      const res = await api('/settings', { method: 'PUT', body });
-      CRM.state.settings = res.settings;
-      toast('Gemini settings saved securely on server', 'ok');
+    $('#setTabs').onclick = e => {
+      const b = e.target.closest('[data-sec]');
+      if (!b) return;
+      CRM.state.settingsTab = b.dataset.sec;
       CRM.refresh();
     };
 
-    $('#testAiBtn').onclick = async e => {
-      const btn = e.currentTarget, out = $('#testAiOut');
-      btn.disabled = true;
-      out.textContent = 'Testing connection to Gemini API…';
-      try {
-        const r = await api('/ai/test', { method: 'POST' });
-        out.innerHTML = `<span style="color:var(--ok);font-weight:600">Connected! Model: ${esc(r.model)} · Latency: ${r.latencyMs}ms · Reply: "${esc(r.reply)}"</span>`;
-        toast('Gemini API connected!', 'ok');
-      } catch (ex) {
-        out.innerHTML = `<span style="color:var(--bad);font-weight:600">Connection failed: ${esc(ex.message)}</span>`;
-        toast(ex.message, 'bad');
-      } finally {
-        btn.disabled = false;
-      }
-    };
-
-    $('#genSetForm').onsubmit = async e => {
-      e.preventDefault();
-      const F = e.currentTarget;
-      const res = await api('/settings', {
-        method: 'PUT',
-        body: {
-          crm_name: F.crm_name.value.trim(),
-          user_name: F.user_name.value.trim(),
-          timezone: F.timezone.value,
-          language: F.language.value,
-          theme: F.theme.value
+    /* ---- Admin Profile ---- */
+    if ($('#profSetForm')) {
+      let pendingAvatar = settings.admin_avatar || '';
+      $('#avFile').onchange = async e => {
+        try {
+          pendingAvatar = await CRM.resizeImageFile(e.target.files[0], 256, 'image/jpeg', 0.85);
+          $('#avPreview').src = pendingAvatar;
+        } catch (ex) { toast(ex.message, 'bad'); }
+      };
+      $('#avRemoveBtn').onclick = () => {
+        pendingAvatar = '';
+        $('#avPreview').src = CRM.initialsImg((authUser && authUser.name) || settings.user_name || 'A', settings.primary_color || '#2346d8');
+      };
+      $('#profSetForm').onsubmit = async e => {
+        e.preventDefault();
+        const F = e.currentTarget, btn = $('#saveProfBtn');
+        const newName = F.user_name.value.trim();
+        const newEmail = F.email ? F.email.value.trim() : '';
+        if (!newName) { toast('Display name is required', 'bad'); return; }
+        btn.disabled = true;
+        try {
+          if (isSupaAuth) {
+            const upd = { data: { full_name: newName } };
+            const emailChanged = newEmail && authUser && newEmail.toLowerCase() !== authUser.email.toLowerCase();
+            if (emailChanged) upd.email = newEmail;
+            const { data, error } = await CRM.auth.supabase.auth.updateUser(upd);
+            if (error) throw error;
+            if (data && data.user) CRM.auth.user.name = newName;
+            if (emailChanged) toast('Confirmation link sent to your new email address.', 'ok');
+          }
+          const res = await api('/settings', { method: 'PUT', body: { user_name: newName, admin_avatar: pendingAvatar } });
+          CRM.state.settings = res.settings;
+          CRM.applyThemeAndBrand();
+          toast('Admin profile updated', 'ok');
+          CRM.refresh();
+        } catch (ex) {
+          toast(ex.message, 'bad');
+          btn.disabled = false;
         }
-      });
-      CRM.state.settings = res.settings;
-      CRM.applyThemeAndBrand();
-      toast('Preferences saved', 'ok');
-      CRM.refresh();
-    };
+      };
+    }
 
-    $('#nvSetForm').onsubmit = async e => {
-      e.preventDefault();
-      const F = e.currentTarget;
-      const res = await api('/settings', {
-        method: 'PUT',
-        body: {
-          notifications_enabled: String(F.notifications_enabled.checked),
-          sound_enabled: String(F.sound_enabled.checked),
-          voice_auto_speak: String(F.voice_auto_speak.checked),
-          voice_lang: F.voice_lang.value,
-          voice_rate: F.voice_rate.value
-        }
-      });
-      CRM.state.settings = res.settings;
-      toast('Notification & voice settings saved', 'ok');
-    };
-
-    $('#testSoundBtn').onclick = () => { CRM.playNotificationSound(); toast('Notification chime played', 'ok'); };
-    const askBtn = $('#askNotifBtn');
-    if (askBtn) {
-      askBtn.onclick = async () => {
-        const perm = await Notification.requestPermission();
-        toast(`Notification permission: ${perm}`, perm === 'granted' ? 'ok' : 'bad');
+    /* ---- CRM Branding ---- */
+    if ($('#brandSetForm')) {
+      let pendingLogo = settings.crm_logo || '';
+      $('#logoFile').onchange = async e => {
+        try {
+          pendingLogo = await CRM.resizeImageFile(e.target.files[0], 256, 'image/png', 0.92);
+          $('#logoPreview').src = pendingLogo;
+        } catch (ex) { toast(ex.message, 'bad'); }
+      };
+      $('#logoResetBtn').onclick = () => {
+        pendingLogo = '';
+        $('#logoPreview').src = '/icons/icon-192.png';
+      };
+      $('#brandSetForm').onsubmit = async e => {
+        e.preventDefault();
+        const name = e.currentTarget.crm_name.value.trim();
+        if (name.length < 2) { toast('CRM name must be at least 2 characters', 'bad'); return; }
+        const res = await api('/settings', { method: 'PUT', body: { crm_name: name, crm_logo: pendingLogo } });
+        CRM.state.settings = res.settings;
+        CRM.applyThemeAndBrand();
+        toast('CRM branding saved', 'ok');
         CRM.refresh();
       };
     }
 
-    $('#restoreFile').onchange = async e => {
-      const file = e.target.files[0];
-      if (!file) return;
-      if (!await CRM.confirmBox('Restoring a backup will replace all current tasks, reminders, notes, schedule, and diary entries. Continue?', { ok: 'Restore Backup' })) {
-        e.target.value = '';
-        return;
-      }
-      try {
-        const txt = await file.text();
-        const json = JSON.parse(txt);
-        await api('/restore', { method: 'POST', body: json });
-        toast('Backup restored successfully', 'ok');
+    /* ---- Appearance & Colors (Live Preview) ---- */
+    if ($('#appearSetForm')) {
+      const AF = $('#appearSetForm');
+      const livePreview = () => {
+        $('#pcHex').value = AF.primary_color.value;
+        $('#sbHex').value = AF.sidebar_bg.value;
+        $('#stHex').value = AF.sidebar_text.value;
+        CRM.applyThemeAndBrand({
+          primary_color: AF.primary_color.value,
+          sidebar_bg: AF.sidebar_bg.value,
+          sidebar_text: AF.sidebar_text.value,
+          theme: AF.theme.value
+        });
+      };
+      AF.primary_color.oninput = livePreview;
+      AF.sidebar_bg.oninput = livePreview;
+      AF.sidebar_text.oninput = livePreview;
+      AF.theme.onchange = livePreview;
+      AF.querySelectorAll('[data-preset]').forEach(b => {
+        b.onclick = () => {
+          const p = COLOR_PRESETS[Number(b.dataset.preset)];
+          if (!p) return;
+          AF.primary_color.value = p.primary;
+          AF.sidebar_bg.value = p.sideBg;
+          AF.sidebar_text.value = p.sideText;
+          livePreview();
+        };
+      });
+      $('#resetAppearBtn').onclick = () => {
+        CRM.applyThemeAndBrand();
         CRM.refresh();
-      } catch (ex) {
-        toast('Restore failed: ' + ex.message, 'bad');
+      };
+      AF.onsubmit = async e => {
+        e.preventDefault();
+        const res = await api('/settings', {
+          method: 'PUT',
+          body: {
+            primary_color: AF.primary_color.value,
+            sidebar_bg: AF.sidebar_bg.value,
+            sidebar_text: AF.sidebar_text.value,
+            theme: AF.theme.value
+          }
+        });
+        CRM.state.settings = res.settings;
+        CRM.applyThemeAndBrand();
+        toast('Appearance saved permanently', 'ok');
+      };
+    }
+
+    /* ---- Security & Password ---- */
+    if ($('#pwSetForm') && isSupaAuth) {
+      $('#pwSetForm').onsubmit = async e => {
+        e.preventDefault();
+        const F = e.currentTarget, err = $('#pwSetErr'), btn = $('#savePwBtn');
+        err.textContent = '';
+        if (F.new_pw.value.length < 6) { err.textContent = 'New password must be at least 6 characters.'; return; }
+        if (F.new_pw.value !== F.confirm_pw.value) { err.textContent = 'New passwords do not match.'; return; }
+        btn.disabled = true;
+        try {
+          const { error: verErr } = await CRM.auth.supabase.auth.signInWithPassword({
+            email: authUser.email,
+            password: F.current_pw.value
+          });
+          if (verErr) throw new Error('Current password is incorrect.');
+          const { error: updErr } = await CRM.auth.supabase.auth.updateUser({ password: F.new_pw.value });
+          if (updErr) throw updErr;
+          F.reset();
+          toast('Password updated securely!', 'ok');
+        } catch (ex) {
+          err.textContent = ex.message || 'Could not update password.';
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      $('#sendResetEmailBtn').onclick = async () => {
+        try {
+          const { error } = await CRM.auth.supabase.auth.resetPasswordForEmail(authUser.email, { redirectTo: window.location.origin });
+          if (error) throw error;
+          toast('Password reset email sent to ' + authUser.email, 'ok');
+        } catch (ex) {
+          toast(ex.message, 'bad');
+        }
+      };
+    }
+
+    /* ---- AI & Gemini ---- */
+    if ($('#aiSetForm')) {
+      $('#aiSetForm').onsubmit = async e => {
+        e.preventDefault();
+        const F = e.currentTarget;
+        const body = { gemini_model: F.gemini_model.value };
+        if (F.gemini_api_key.value.trim()) body.gemini_api_key = F.gemini_api_key.value.trim();
+        const res = await api('/settings', { method: 'PUT', body });
+        CRM.state.settings = res.settings;
+        toast('Gemini settings saved securely on server', 'ok');
+        CRM.refresh();
+      };
+      $('#testAiBtn').onclick = async e => {
+        const btn = e.currentTarget, out = $('#testAiOut');
+        btn.disabled = true;
+        out.textContent = 'Testing connection to Gemini API…';
+        try {
+          const r = await api('/ai/test', { method: 'POST' });
+          out.innerHTML = `<span style="color:var(--ok);font-weight:600">Connected! Model: ${esc(r.model)} · Latency: ${r.latencyMs}ms · Reply: "${esc(r.reply)}"</span>`;
+          toast('Gemini API connected!', 'ok');
+        } catch (ex) {
+          out.innerHTML = `<span style="color:var(--bad);font-weight:600">Connection failed: ${esc(ex.message)}</span>`;
+          toast(ex.message, 'bad');
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+
+    /* ---- General, Notifications, Email & Backup ---- */
+    if ($('#genSetForm')) {
+      $('#genSetForm').onsubmit = async e => {
+        e.preventDefault();
+        const F = e.currentTarget;
+        const res = await api('/settings', {
+          method: 'PUT',
+          body: {
+            timezone: F.timezone.value,
+            language: F.language.value,
+            notifications_enabled: String(F.notifications_enabled.checked),
+            sound_enabled: String(F.sound_enabled.checked),
+            voice_auto_speak: String(F.voice_auto_speak.checked),
+            voice_lang: F.voice_lang.value,
+            voice_rate: F.voice_rate.value
+          }
+        });
+        CRM.state.settings = res.settings;
+        CRM.applyThemeAndBrand();
+        toast('General settings saved', 'ok');
+        CRM.refresh();
+      };
+      $('#testSoundBtn').onclick = () => { CRM.playNotificationSound(); toast('Notification chime played', 'ok'); };
+      const askBtn = $('#askNotifBtn');
+      if (askBtn) {
+        askBtn.onclick = async () => {
+          const perm = await Notification.requestPermission();
+          toast(`Notification permission: ${perm}`, perm === 'granted' ? 'ok' : 'bad');
+          CRM.refresh();
+        };
       }
-    };
+      $('#exportBackupBtn').onclick = async () => {
+        try {
+          const data = await api('/export');
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `personal-crm-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch (ex) {
+          toast('Export failed: ' + ex.message, 'bad');
+        }
+      };
+      $('#restoreFile').onchange = async e => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (!await CRM.confirmBox('Restoring a backup will replace all current tasks, reminders, notes, schedule, and diary entries. Continue?', { ok: 'Restore Backup' })) {
+          e.target.value = '';
+          return;
+        }
+        try {
+          const txt = await file.text();
+          const json = JSON.parse(txt);
+          await api('/restore', { method: 'POST', body: json });
+          toast('Backup restored successfully', 'ok');
+          CRM.refresh();
+        } catch (ex) {
+          toast('Restore failed: ' + ex.message, 'bad');
+        }
+      };
+    }
+
+    if ($('#testEmailBtn')) {
+      $('#testEmailBtn').onclick = async e => {
+        const btn = e.currentTarget, out = $('#testEmailOut');
+        const to = ($('#testEmailTo')?.value || '').trim();
+        btn.disabled = true;
+        out.textContent = 'Sending test email…';
+        try {
+          const r = await api('/email/test', { method: 'POST', body: to ? { to } : {} });
+          out.innerHTML = `<span style="color:var(--ok);font-weight:600">Test email sent to ${esc(r.to)}!</span>`;
+          toast('Test email sent!', 'ok');
+        } catch (ex) {
+          out.innerHTML = `<span style="color:var(--bad);font-weight:600">${esc(ex.message)}</span>`;
+          toast(ex.message, 'bad');
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
   }
 
   Object.assign(window.CRM, {

@@ -5,7 +5,10 @@ const { z } = require('zod');
 const store = require('./store');
 const svc = require('./services');
 const aiSvc = require('./ai');
+const auth = require('./auth');
+const emailSvc = require('./email');
 const { addSseClient } = require('./scheduler');
+const { logDiary } = require('./utils');
 
 const router = express.Router();
 
@@ -22,7 +25,11 @@ const wrap = fn => async (req, res) => {
   }
 };
 
-/* ===================== HEALTH & SSE ===================== */
+/* ===================== PUBLIC AUTH & HEALTH ===================== */
+router.get('/auth/config', async (req, res) => {
+  res.json(await auth.getPublicAuthConfig());
+});
+
 router.get('/health', async (req, res) => {
   try {
     const health = await store.checkHealth();
@@ -30,6 +37,13 @@ router.get('/health', async (req, res) => {
   } catch (err) {
     res.status(503).json({ ok: false, backend: 'online', error: err.message });
   }
+});
+
+/* All routes below require a valid Supabase session when Supabase is configured */
+router.use(auth.requireAuth);
+
+router.get('/auth/me', (req, res) => {
+  res.json({ user: req.user });
 });
 
 router.get('/events/stream', (req, res) => {
@@ -184,9 +198,45 @@ router.post('/productivity/report', wrap(async req => {
   return aiSvc.generateProductivityAiReport(period);
 }));
 
+/* ===================== EMAIL ===================== */
+router.post('/email/test', wrap(async req => {
+  const to = (req.body && req.body.to) || (req.user && req.user.email && req.user.mode === 'supabase' ? req.user.email : '') || store.cleanEnv(process.env.EMAIL_USER);
+  const res = await emailSvc.sendEmail({
+    to,
+    subject: 'MA Personal CRM — Email Integration Test',
+    text: `Hello ${req.user?.name || 'there'},\n\nYour Personal CRM email integration (SMTP) is working correctly.\nSent at: ${new Date().toISOString()}`
+  });
+  await logDiary({
+    description: `Test email sent to ${res.to}`,
+    category: 'general',
+    action_type: 'email_test',
+    source: 'auto',
+    dedupeKey: `email:test:${Date.now()}`
+  });
+  return res;
+}));
+
+router.post('/email/send', wrap(async req => {
+  const schema = z.object({
+    to: z.string().email('Enter a valid recipient email'),
+    subject: z.string().min(1, 'Subject is required').max(300),
+    text: z.string().min(1, 'Message body is required').max(20000)
+  });
+  const payload = schema.parse(req.body);
+  const res = await emailSvc.sendEmail(payload);
+  await logDiary({
+    description: `Email sent to ${res.to}: "${res.subject}"`,
+    category: 'general',
+    action_type: 'email_sent',
+    source: 'auto',
+    dedupeKey: `email:send:${Date.now()}:${res.to}`
+  });
+  return res;
+}));
+
 /* ===================== SETTINGS & BACKUP ===================== */
 router.get('/settings', wrap(async () => ({ settings: await svc.getPublicSettings() })));
-router.put('/settings', wrap(async req => ({ settings: await svc.updateSettings(req.body || {}) })));
+router.put('/settings', auth.requireAdmin, wrap(async req => ({ settings: await svc.updateSettings(req.body || {}) })));
 router.get('/export', async (req, res) => {
   try {
     const payload = await svc.exportAllData();

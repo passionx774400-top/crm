@@ -6,10 +6,15 @@ const { createClient } = require('@supabase/supabase-js');
 
 const DEFAULT_SETTINGS = {
   crm_name: process.env.DEFAULT_CRM_NAME || 'MA Personal CRM',
+  crm_logo: '',
   user_name: process.env.DEFAULT_USER_NAME || 'Muhammad Anas',
+  admin_avatar: '',
   timezone: process.env.DEFAULT_TIMEZONE || 'Asia/Karachi',
   language: 'auto',
   theme: 'light',
+  primary_color: '#2346d8',
+  sidebar_bg: '#0f1322',
+  sidebar_text: '#c9d0de',
   notifications_enabled: 'true',
   sound_enabled: 'true',
   sound_tone: 'chime',
@@ -32,16 +37,21 @@ const TABLES = {
   ai_reports: 'pcrm_ai_reports'
 };
 
+function cleanEnv(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '');
+}
+
 function getSupabaseEnv() {
-  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const secretKey = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const publishableKey = (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const url = cleanEnv(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL).replace(/\/+$/, '');
+  const secretKey = cleanEnv(process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const publishableKey = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY);
   const serverKey = secretKey || publishableKey;
   const configured = Boolean(url && serverKey && !serverKey.startsWith('YOUR_'));
-  return { url, hasSecretKey: Boolean(secretKey && !secretKey.startsWith('YOUR_')), hasPublishableKey: Boolean(publishableKey && !publishableKey.startsWith('YOUR_')), serverKey, configured };
+  return { url, publishableKey, hasSecretKey: Boolean(secretKey && !secretKey.startsWith('YOUR_')), hasPublishableKey: Boolean(publishableKey && !publishableKey.startsWith('YOUR_')), serverKey, configured };
 }
 
 let supaClient = null;
+let supaAuthClient = null;
 function getSupabaseClient() {
   const env = getSupabaseEnv();
   if (!env.configured) return null;
@@ -51,6 +61,17 @@ function getSupabaseClient() {
     });
   }
   return supaClient;
+}
+
+function getSupabaseAuthClient() {
+  const env = getSupabaseEnv();
+  if (!env.configured) return null;
+  if (!supaAuthClient) {
+    supaAuthClient = createClient(env.url, env.publishableKey || env.serverKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
+  }
+  return supaAuthClient;
 }
 
 /* ===================== LAZY LOCAL SQLITE FALLBACK ===================== */
@@ -300,8 +321,11 @@ function formatSupaErr(error, tableName) {
 module.exports = {
   TABLES,
   DEFAULT_SETTINGS,
+  cleanEnv,
   isSupabaseMode,
   getSupabaseEnv,
+  getSupabaseClient,
+  getSupabaseAuthClient,
   listAll,
   getById,
   insertRow,

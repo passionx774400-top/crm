@@ -36,20 +36,27 @@ const IP = {
 };
 const I = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IP[n] || ''}</svg>`;
 
-/* ================= API Client (with timeout) ================= */
+/* ================= API Client (with timeout + Supabase Bearer auth) ================= */
 async function api(path, opts = {}) {
   const ac = new AbortController();
   const timeoutMs = opts.timeoutMs || 20000;
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
+    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    if (CRM.auth && CRM.auth.accessToken && !headers.Authorization) {
+      headers.Authorization = `Bearer ${CRM.auth.accessToken}`;
+    }
     const res = await fetch('/api' + path, {
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
       signal: ac.signal,
       ...opts,
+      headers,
       body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
     });
     let data = {};
     try { data = await res.json(); } catch {}
+    if (res.status === 401 && !opts.skipAuthRedirect && CRM.onUnauthorized) {
+      CRM.onUnauthorized(data.error);
+    }
     if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
     return data;
   } catch (err) {
@@ -108,6 +115,32 @@ function initialsImg(name, color = '#11141a', size = 120) {
   const ini = String(name || 'U').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || 'U';
   x.fillText(ini, size / 2, size / 2 + 2);
   return c.toDataURL('image/png');
+}
+
+function resizeImageFile(file, maxSize = 256, mime = 'image/png', quality = 0.88) {
+  return new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('No file selected'));
+    if (!file.type.startsWith('image/')) return reject(new Error('Please select an image file'));
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL(mime, quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /* ================= Toasts, Modals, Confirm ================= */
@@ -216,7 +249,8 @@ function showReminderBanner(rem) {
 function connectReminderStream() {
   if (CRM._sse) return;
   try {
-    const es = new EventSource('/api/events/stream');
+    const tok = CRM.auth && CRM.auth.accessToken ? `?token=${encodeURIComponent(CRM.auth.accessToken)}` : '';
+    const es = new EventSource('/api/events/stream' + tok);
     CRM._sse = es;
     es.addEventListener('reminder_due', e => {
       try {
@@ -233,8 +267,9 @@ function connectReminderStream() {
 
 Object.assign(CRM, {
   $, $$, esc, I, api, todayStr, addDays, fmtDate, fmtDateTime,
-  initialsImg, toast, modal, confirmBox,
+  initialsImg, resizeImageFile, toast, modal, confirmBox,
   playNotificationSound, showBrowserNotification, showReminderBanner, connectReminderStream,
+  auth: { supabase: null, configured: false, accessToken: '', user: null },
   state: {
     settings: {},
     route: 'dashboard',

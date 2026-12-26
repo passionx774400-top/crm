@@ -6,7 +6,7 @@ const svc = require('./services');
 const { uid, getTimezone, formatInTimezone, addDaysToDateStr, logDiary } = require('./utils');
 
 function getApiKey() {
-  return (process.env.GEMINI_API_KEY || '').trim();
+  return store.cleanEnv(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 }
 
 async function getModelName() {

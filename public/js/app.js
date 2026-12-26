@@ -19,17 +19,56 @@
 
   const MOBILE_NAV = NAV_ITEMS.slice(0, 5).concat([NAV_ITEMS[6]]); // Dashboard, Tasks, Reminders, Notes, Schedule, AI
 
-  function applyThemeAndBrand() {
-    const s = CRM.state.settings;
-    document.documentElement.dataset.theme = s.theme === 'dark' ? 'dark' : 'light';
+  function shadeHex(hex, amt) {
+    const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+    if (!m) return '#1b37ad';
+    const n = parseInt(m[1], 16);
+    const c = s => Math.max(0, Math.min(255, ((n >> s) & 255) + amt));
+    return '#' + [c(16), c(8), c(0)].map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  function hexToRgba(hex, a) {
+    const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+    if (!m) return `rgba(35,70,216,${a})`;
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
+  function applyThemeAndBrand(override) {
+    const s = { ...CRM.state.settings, ...(override || {}) };
+    const root = document.documentElement;
+    const isDark = s.theme === 'dark';
+    root.dataset.theme = isDark ? 'dark' : 'light';
+
+    const pc = /^#[0-9a-f]{6}$/i.test(s.primary_color || '') ? s.primary_color : '#2346d8';
+    const sb = /^#[0-9a-f]{6}$/i.test(s.sidebar_bg || '') ? s.sidebar_bg : '#0f1322';
+    const st = /^#[0-9a-f]{6}$/i.test(s.sidebar_text || '') ? s.sidebar_text : '#c9d0de';
+    root.style.setProperty('--acc', pc);
+    root.style.setProperty('--acc2', shadeHex(pc, isDark ? 28 : -24));
+    root.style.setProperty('--accs', hexToRgba(pc, isDark ? 0.18 : 0.11));
+    root.style.setProperty('--side-bg', sb);
+    root.style.setProperty('--side-text', st);
+    const tc = document.querySelector('meta[name=theme-color]');
+    if (tc) tc.content = pc;
+
     const crmName = s.crm_name || 'MA Personal CRM';
-    const userName = s.user_name || 'Muhammad Anas';
+    const authUser = CRM.auth && CRM.auth.user;
+    const userName = (authUser && authUser.name) || s.user_name || 'User';
+    const userEmail = (authUser && authUser.email) || '';
     document.title = crmName;
     $$('.bName').forEach(el => (el.textContent = crmName));
+
+    const logoSrc = s.crm_logo || '/icons/icon-192.png';
+    $$('.bLogo').forEach(el => (el.src = logoSrc));
+    if ($('#favicon')) $('#favicon').href = logoSrc;
+    if ($('#appleIcon')) $('#appleIcon').href = logoSrc;
+
     $$('.aName').forEach(el => (el.textContent = userName));
-    const av = initialsImg(userName, '#2346d8');
+    if ($('#aEmailDd')) $('#aEmailDd').textContent = userEmail;
+    const av = s.admin_avatar || initialsImg(userName, pc);
     $$('.aAv').forEach(el => (el.src = av));
     if ($('#tzLabel')) $('#tzLabel').textContent = s.timezone || 'Asia/Karachi';
+    if ($('#logoutDdBtn')) $('#logoutDdBtn').hidden = !(CRM.auth && CRM.auth.configured);
   }
 
   function renderNav(route) {
@@ -46,6 +85,10 @@
   }
 
   async function render(opts = {}) {
+    if (CRM.auth && CRM.auth.configured && !CRM.auth.accessToken) {
+      showAuthView();
+      return;
+    }
     const raw = (location.hash || '#dashboard').slice(1);
     const route = NAV_ITEMS.some(n => n[0] === raw) ? raw : 'dashboard';
     CRM.state.route = route;
@@ -183,6 +226,13 @@
       }
     },
     goSettings: () => { location.hash = '#settings'; },
+    logout: async () => {
+      if (!CRM.auth || !CRM.auth.supabase) return;
+      if (!await confirmBox('Sign out of your Personal CRM?', { title: 'Sign out', ok: 'Sign out', danger: false })) return;
+      await CRM.auth.supabase.auth.signOut();
+      clearSessionAndShowAuth();
+      toast('Signed out');
+    },
     speakMsg: d => CRM.speakText(d.text),
     confirmAi: async (d, btn) => {
       const approved = d.ok === '1';
@@ -255,23 +305,237 @@
     }, 30000);
   }
 
+  function stopRealtime() {
+    if (CRM._remPoll) { clearInterval(CRM._remPoll); CRM._remPoll = null; }
+    if (CRM._sse) { try { CRM._sse.close(); } catch {} CRM._sse = null; }
+  }
+
+  function setAuthUserFromSession(session) {
+    if (!session || !session.user) {
+      CRM.auth.accessToken = '';
+      CRM.auth.user = null;
+      return false;
+    }
+    const u = session.user;
+    const meta = u.user_metadata || {};
+    CRM.auth.accessToken = session.access_token || '';
+    CRM.auth.user = {
+      id: u.id,
+      email: u.email || '',
+      name: meta.full_name || meta.name || (u.email ? u.email.split('@')[0] : 'User')
+    };
+    return true;
+  }
+
+  function clearSessionAndShowAuth(msg) {
+    stopRealtime();
+    CRM.auth.accessToken = '';
+    CRM.auth.user = null;
+    showAuthView(msg);
+  }
+
+  function showAuthView(initialErr = '') {
+    $('#bootsplash')?.remove();
+    $('#appShell').hidden = true;
+    const av = $('#authView');
+    if (!av) return;
+    av.hidden = false;
+
+    let mode = 'login'; // 'login' | 'signup'
+    const brand = CRM.state.settings || {};
+    const draw = () => {
+      av.innerHTML = `<div class="login-wrap">
+        <form class="lcard fade" id="authForm" novalidate>
+          <img class="llogo" src="${esc(brand.crm_logo || '/icons/icon-192.png')}" alt="">
+          <h1>${esc(brand.crm_name || 'MA Personal CRM')}</h1>
+          <p>${mode === 'login' ? 'Sign in to access your workspace' : 'Create your personal CRM account'}</p>
+          <div class="seg" role="tablist">
+            <button type="button" class="${mode === 'login' ? 'on' : ''}" id="tabLogin">Sign In</button>
+            <button type="button" class="${mode === 'signup' ? 'on' : ''}" id="tabSignup">Sign Up</button>
+          </div>
+          ${mode === 'signup' ? `<label class="f"><span>Full Name</span><input name="name" type="text" autocomplete="name" placeholder="e.g. Muhammad Anas" required></label>` : ''}
+          <label class="f"><span>Email</span><input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required></label>
+          <label class="f"><span>Password</span>
+            <div class="pw-wrap">
+              <input name="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" minlength="6" placeholder="••••••••" required>
+              <button type="button" class="ib" id="togglePwBtn" aria-label="Show password">👁</button>
+            </div>
+          </label>
+          <p class="err" id="authErr" role="alert">${esc(initialErr)}</p>
+          <button class="btn pri" type="submit" id="authSubmitBtn" style="width:100%;min-height:46px;margin-top:6px">
+            ${mode === 'login' ? 'Sign In' : 'Create Account'}
+          </button>
+          ${mode === 'login' ? `<p class="hint" style="text-align:center;margin-top:14px"><button type="button" class="lnk" id="forgotPwBtn">Forgot password?</button></p>` : ''}
+        </form>
+      </div>`;
+
+      initialErr = '';
+      $('#tabLogin', av).onclick = () => { mode = 'login'; draw(); };
+      $('#tabSignup', av).onclick = () => { mode = 'signup'; draw(); };
+      const F = $('#authForm', av);
+      $('#togglePwBtn', F).onclick = () => { F.password.type = F.password.type === 'password' ? 'text' : 'password'; };
+
+      if ($('#forgotPwBtn', F)) {
+        $('#forgotPwBtn', F).onclick = async () => {
+          const email = F.email.value.trim();
+          const errEl = $('#authErr', F);
+          errEl.textContent = '';
+          if (!email) { errEl.textContent = 'Enter your email address above first.'; return; }
+          try {
+            const { error } = await CRM.auth.supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+            if (error) throw error;
+            toast('Password reset email sent (check your inbox).', 'ok');
+          } catch (ex) {
+            errEl.textContent = ex.message || 'Could not send reset email.';
+          }
+        };
+      }
+
+      F.onsubmit = async e => {
+        e.preventDefault();
+        const errEl = $('#authErr', F);
+        const btn = $('#authSubmitBtn', F);
+        errEl.textContent = '';
+        const email = F.email.value.trim();
+        const password = F.password.value;
+        const name = F.name ? F.name.value.trim() : '';
+
+        if (!email || !password) { errEl.textContent = 'Email and password are required.'; return; }
+        if (mode === 'signup' && password.length < 6) { errEl.textContent = 'Password must be at least 6 characters.'; return; }
+
+        btn.disabled = true;
+        btn.textContent = mode === 'login' ? 'Signing in…' : 'Creating account…';
+        try {
+          if (mode === 'login') {
+            const { data, error } = await CRM.auth.supabase.auth.signInWithPassword({ email, password });
+            if (error) throw error;
+            setAuthUserFromSession(data.session);
+            await enterDashboard();
+          } else {
+            const { data, error } = await CRM.auth.supabase.auth.signUp({
+              email,
+              password,
+              options: { data: { full_name: name || email.split('@')[0] } }
+            });
+            if (error) throw error;
+            if (data.session) {
+              setAuthUserFromSession(data.session);
+              toast('Account created and signed in!', 'ok');
+              await enterDashboard();
+            } else {
+              toast('Account created! Please check your email to confirm, then sign in.', 'ok');
+              mode = 'login';
+              draw();
+            }
+          }
+        } catch (ex) {
+          errEl.textContent = ex.message || 'Authentication failed.';
+          btn.disabled = false;
+          btn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
+        }
+      };
+    };
+    draw();
+  }
+
+  async function enterDashboard() {
+    $('#authView').hidden = true;
+    const { settings } = await api('/settings');
+    CRM.state.settings = settings;
+    applyThemeAndBrand();
+    const note = $('#dbStatusNote');
+    if (note) {
+      note.textContent = settings.database_mode === 'supabase'
+        ? 'Connected to Supabase PostgreSQL.'
+        : 'Connected to local SQLite database.';
+    }
+    CRM.connectReminderStream();
+    startReminderPolling();
+    $('#bootsplash')?.remove();
+    $('#appShell').hidden = false;
+    if (!location.hash || location.hash === '#login') history.replaceState(null, '', '#dashboard');
+    await render();
+  }
+
+  CRM.onUnauthorized = msg => {
+    if (CRM.auth && CRM.auth.configured) {
+      clearSessionAndShowAuth(msg || 'Please sign in to continue.');
+    }
+  };
+
+  function openResetPasswordModal() {
+    CRM.modal({
+      title: 'Set a New Password',
+      body: `<form id="resetPwForm" novalidate>
+        <p class="hint" style="margin-bottom:12px">You opened a password reset link. Enter your new password below.</p>
+        <label class="f"><span>New Password</span><input type="password" name="pw1" minlength="6" autocomplete="new-password" required></label>
+        <label class="f"><span>Confirm New Password</span><input type="password" name="pw2" minlength="6" autocomplete="new-password" required></label>
+        <p class="err" id="resetPwErr"></p>
+      </form>`,
+      foot: `<button class="btn ghost" data-x>Cancel</button><button class="btn pri" type="submit" form="resetPwForm" id="resetPwBtn">${I('check')} Update Password</button>`,
+      onMount: w => {
+        const F = $('#resetPwForm', w);
+        F.onsubmit = async e => {
+          e.preventDefault();
+          const err = $('#resetPwErr', w), btn = $('#resetPwBtn', w);
+          err.textContent = '';
+          if (F.pw1.value.length < 6) { err.textContent = 'Password must be at least 6 characters.'; return; }
+          if (F.pw1.value !== F.pw2.value) { err.textContent = 'Passwords do not match.'; return; }
+          btn.disabled = true;
+          try {
+            const { error } = await CRM.auth.supabase.auth.updateUser({ password: F.pw1.value });
+            if (error) throw error;
+            w.close();
+            toast('Password updated successfully!', 'ok');
+          } catch (ex) {
+            err.textContent = ex.message || 'Could not update password.';
+            btn.disabled = false;
+          }
+        };
+      }
+    });
+  }
+
   async function boot() {
     try {
-      const { settings } = await api('/settings');
-      CRM.state.settings = settings;
-      applyThemeAndBrand();
-      const note = $('#dbStatusNote');
-      if (note) {
-        note.textContent = settings.database_mode === 'supabase'
-          ? 'Connected to Supabase PostgreSQL.'
-          : 'Connected to local SQLite database.';
+      const cfg = await api('/auth/config', { skipAuthRedirect: true });
+      if (cfg && cfg.branding) {
+        Object.assign(CRM.state.settings, cfg.branding);
+        applyThemeAndBrand();
       }
-      CRM.connectReminderStream();
-      startReminderPolling();
-      $('#bootsplash').remove();
-      $('#appShell').hidden = false;
-      if (!location.hash) history.replaceState(null, '', '#dashboard');
-      await render();
+      CRM.auth.configured = Boolean(cfg && cfg.supabaseConfigured && cfg.supabaseUrl && cfg.supabaseAnonKey);
+
+      if (CRM.auth.configured) {
+        if (!window.supabase || typeof window.supabase.createClient !== 'function') {
+          throw new Error('Supabase Auth library failed to load. Check your internet connection.');
+        }
+        const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+          auth: { persistSession: true, autoRefreshToken: true }
+        });
+        CRM.auth.supabase = sb;
+
+        let recoveryPending = /type=recovery/i.test(location.hash);
+        sb.auth.onAuthStateChange((event, session) => {
+          if (event === 'SIGNED_OUT') {
+            clearSessionAndShowAuth();
+          } else if (event === 'PASSWORD_RECOVERY') {
+            if (session) setAuthUserFromSession(session);
+            recoveryPending = true;
+            setTimeout(() => openResetPasswordModal(), 200);
+          } else if (session && event === 'TOKEN_REFRESHED') {
+            setAuthUserFromSession(session);
+          }
+        });
+
+        const { data: { session } } = await sb.auth.getSession();
+        if (!setAuthUserFromSession(session)) {
+          showAuthView();
+          return;
+        }
+        if (recoveryPending) setTimeout(() => openResetPasswordModal(), 300);
+      }
+
+      await enterDashboard();
     } catch (ex) {
       const sp = $('#bootsplash');
       if (sp) {
