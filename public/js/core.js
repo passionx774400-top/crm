@@ -36,17 +36,28 @@ const IP = {
 };
 const I = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IP[n] || ''}</svg>`;
 
-/* ================= API Client ================= */
+/* ================= API Client (with timeout) ================= */
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-    body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
-  });
-  let data = {};
-  try { data = await res.json(); } catch {}
-  if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
-  return data;
+  const ac = new AbortController();
+  const timeoutMs = opts.timeoutMs || 20000;
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch('/api' + path, {
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      signal: ac.signal,
+      ...opts,
+      body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
+    });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    return data;
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error('Request timed out. Please check your connection and try again.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /* ================= Date & Format Helpers ================= */

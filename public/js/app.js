@@ -239,19 +239,51 @@
   }, 1000);
 
   /* ===================== BOOT ===================== */
+  function startReminderPolling() {
+    if (CRM._remPoll) return;
+    CRM._remPoll = setInterval(async () => {
+      try {
+        const { due } = await api('/reminders/due', { timeoutMs: 8000 });
+        for (const rem of due || []) {
+          if (rem.sound_enabled !== false) CRM.playNotificationSound();
+          CRM.showBrowserNotification(`Reminder: ${rem.title}`, rem.description || `${rem.date} at ${rem.time}`);
+          CRM.showReminderBanner(rem);
+          toast(`Reminder due: ${rem.title}`, 'ok');
+          refresh();
+        }
+      } catch {}
+    }, 30000);
+  }
+
   async function boot() {
     try {
       const { settings } = await api('/settings');
       CRM.state.settings = settings;
       applyThemeAndBrand();
+      const note = $('#dbStatusNote');
+      if (note) {
+        note.textContent = settings.database_mode === 'supabase'
+          ? 'Connected to Supabase PostgreSQL.'
+          : 'Connected to local SQLite database.';
+      }
       CRM.connectReminderStream();
+      startReminderPolling();
       $('#bootsplash').remove();
       $('#appShell').hidden = false;
       if (!location.hash) history.replaceState(null, '', '#dashboard');
       await render();
     } catch (ex) {
-      $('#bootTitle').textContent = 'Could not connect to CRM server';
-      $('#bootMsg').textContent = ex.message;
+      const sp = $('#bootsplash');
+      if (sp) {
+        sp.querySelector('.ring')?.remove();
+        $('#bootTitle').textContent = 'Could not connect to CRM server';
+        $('#bootMsg').textContent = ex.message;
+        const btn = document.createElement('button');
+        btn.className = 'btn pri';
+        btn.textContent = 'Retry Connection';
+        btn.onclick = () => location.reload();
+        sp.querySelector('.bx').appendChild(btn);
+      }
     }
   }
 

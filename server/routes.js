@@ -2,10 +2,10 @@
 
 const express = require('express');
 const { z } = require('zod');
+const store = require('./store');
 const svc = require('./services');
 const aiSvc = require('./ai');
 const { addSseClient } = require('./scheduler');
-const { db } = require('./db');
 
 const router = express.Router();
 
@@ -17,13 +17,20 @@ const wrap = fn => async (req, res) => {
     if (err instanceof z.ZodError) {
       return res.status(400).json({ error: err.errors.map(e => `${e.path.join('.')}: ${e.message}`).join('; ') });
     }
-    const status = /not found/i.test(err.message) ? 404 : 400;
+    const status = /not found/i.test(err.message) ? 404 : /table .* not found/i.test(err.message) ? 503 : 400;
     res.status(status).json({ error: err.message || 'Request failed.' });
   }
 };
 
 /* ===================== HEALTH & SSE ===================== */
-router.get('/health', wrap(async () => ({ ok: true, time: new Date().toISOString() })));
+router.get('/health', async (req, res) => {
+  try {
+    const health = await store.checkHealth();
+    res.status(health.ok ? 200 : 503).json(health);
+  } catch (err) {
+    res.status(503).json({ ok: false, backend: 'online', error: err.message });
+  }
+});
 
 router.get('/events/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -54,17 +61,17 @@ const taskSchema = z.object({
   create_reminder: z.boolean().optional()
 });
 
-router.get('/tasks', wrap(async req => ({ tasks: svc.listTasks(req.query) })));
-router.post('/tasks', wrap(async req => ({ task: svc.createTask(taskSchema.parse(req.body)) })));
-router.put('/tasks/:id', wrap(async req => ({ task: svc.updateTask(req.params.id, taskSchema.partial().parse(req.body)) })));
-router.post('/tasks/:id/complete', wrap(async req => ({ task: svc.completeTask(req.params.id) })));
-router.post('/tasks/:id/snooze', wrap(async req => ({ task: svc.snoozeTask(req.params.id, req.body || {}) })));
+router.get('/tasks', wrap(async req => ({ tasks: await svc.listTasks(req.query) })));
+router.post('/tasks', wrap(async req => ({ task: await svc.createTask(taskSchema.parse(req.body)) })));
+router.put('/tasks/:id', wrap(async req => ({ task: await svc.updateTask(req.params.id, taskSchema.partial().parse(req.body)) })));
+router.post('/tasks/:id/complete', wrap(async req => ({ task: await svc.completeTask(req.params.id) })));
+router.post('/tasks/:id/snooze', wrap(async req => ({ task: await svc.snoozeTask(req.params.id, req.body || {}) })));
 router.post('/tasks/:id/reschedule', wrap(async req => {
   const schema = z.object({ due_date: z.string().min(1), due_time: z.string().optional() });
   const { due_date, due_time } = schema.parse(req.body);
-  return { task: svc.updateTask(req.params.id, { due_date, due_time: due_time || '' }) };
+  return { task: await svc.updateTask(req.params.id, { due_date, due_time: due_time || '' }) };
 }));
-router.delete('/tasks/:id', wrap(async req => ({ deleted: svc.deleteTask(req.params.id) })));
+router.delete('/tasks/:id', wrap(async req => ({ deleted: await svc.deleteTask(req.params.id) })));
 
 /* ===================== REMINDERS ===================== */
 const reminderSchema = z.object({
@@ -79,12 +86,13 @@ const reminderSchema = z.object({
   related_task_id: z.string().nullable().optional()
 });
 
-router.get('/reminders', wrap(async req => ({ reminders: svc.listReminders(req.query) })));
-router.post('/reminders', wrap(async req => ({ reminder: svc.createReminder(reminderSchema.parse(req.body)) })));
-router.put('/reminders/:id', wrap(async req => ({ reminder: svc.updateReminder(req.params.id, reminderSchema.partial().parse(req.body)) })));
-router.post('/reminders/:id/snooze', wrap(async req => ({ reminder: svc.snoozeReminder(req.params.id, req.body || {}) })));
-router.post('/reminders/:id/complete', wrap(async req => ({ reminder: svc.completeReminder(req.params.id) })));
-router.delete('/reminders/:id', wrap(async req => ({ deleted: svc.deleteReminder(req.params.id) })));
+router.get('/reminders', wrap(async req => ({ reminders: await svc.listReminders(req.query) })));
+router.get('/reminders/due', wrap(async () => ({ due: await svc.getDueRemindersToNotify() })));
+router.post('/reminders', wrap(async req => ({ reminder: await svc.createReminder(reminderSchema.parse(req.body)) })));
+router.put('/reminders/:id', wrap(async req => ({ reminder: await svc.updateReminder(req.params.id, reminderSchema.partial().parse(req.body)) })));
+router.post('/reminders/:id/snooze', wrap(async req => ({ reminder: await svc.snoozeReminder(req.params.id, req.body || {}) })));
+router.post('/reminders/:id/complete', wrap(async req => ({ reminder: await svc.completeReminder(req.params.id) })));
+router.delete('/reminders/:id', wrap(async req => ({ deleted: await svc.deleteReminder(req.params.id) })));
 
 /* ===================== NOTES ===================== */
 const noteSchema = z.object({
@@ -96,15 +104,15 @@ const noteSchema = z.object({
   source: z.enum(['manual', 'ai', 'voice']).optional()
 });
 
-router.get('/notes', wrap(async req => ({ notes: svc.listNotes(req.query) })));
-router.post('/notes', wrap(async req => ({ note: svc.createNote(noteSchema.parse(req.body)) })));
-router.put('/notes/:id', wrap(async req => ({ note: svc.updateNote(req.params.id, noteSchema.partial().parse(req.body)) })));
+router.get('/notes', wrap(async req => ({ notes: await svc.listNotes(req.query) })));
+router.post('/notes', wrap(async req => ({ note: await svc.createNote(noteSchema.parse(req.body)) })));
+router.put('/notes/:id', wrap(async req => ({ note: await svc.updateNote(req.params.id, noteSchema.partial().parse(req.body)) })));
 router.post('/notes/:id/pin', wrap(async req => {
-  const existing = svc.getNoteById(req.params.id);
+  const existing = await svc.getNoteById(req.params.id);
   if (!existing) throw new Error('Note not found.');
-  return { note: svc.updateNote(req.params.id, { pinned: !existing.pinned }, { skipDiary: true }) };
+  return { note: await svc.updateNote(req.params.id, { pinned: !existing.pinned }, { skipDiary: true }) };
 }));
-router.delete('/notes/:id', wrap(async req => ({ deleted: svc.deleteNote(req.params.id) })));
+router.delete('/notes/:id', wrap(async req => ({ deleted: await svc.deleteNote(req.params.id) })));
 
 /* ===================== SCHEDULE ===================== */
 const eventSchema = z.object({
@@ -122,15 +130,15 @@ const eventSchema = z.object({
 });
 
 router.get('/schedule', wrap(async req => ({
-  events: svc.listScheduleEvents(req.query),
-  tasks: svc.listTasks({ status: 'all' }).filter(t => t.due_date)
+  events: await svc.listScheduleEvents(req.query),
+  tasks: (await svc.listTasks({ status: 'all' })).filter(t => t.due_date)
 })));
-router.post('/schedule', wrap(async req => ({ event: svc.createScheduleEvent(eventSchema.parse(req.body)) })));
-router.put('/schedule/:id', wrap(async req => ({ event: svc.updateScheduleEvent(req.params.id, eventSchema.partial().parse(req.body)) })));
-router.delete('/schedule/:id', wrap(async req => ({ deleted: svc.deleteScheduleEvent(req.params.id) })));
+router.post('/schedule', wrap(async req => ({ event: await svc.createScheduleEvent(eventSchema.parse(req.body)) })));
+router.put('/schedule/:id', wrap(async req => ({ event: await svc.updateScheduleEvent(req.params.id, eventSchema.partial().parse(req.body)) })));
+router.delete('/schedule/:id', wrap(async req => ({ deleted: await svc.deleteScheduleEvent(req.params.id) })));
 
 /* ===================== DIARY ===================== */
-router.get('/diary', wrap(async req => ({ entries: svc.listDiaryEntries(req.query) })));
+router.get('/diary', wrap(async req => ({ entries: await svc.listDiaryEntries(req.query) })));
 router.post('/diary/manual', wrap(async req => {
   const schema = z.object({
     description: z.string().min(1, 'Description is required').max(2000),
@@ -138,7 +146,7 @@ router.post('/diary/manual', wrap(async req => {
     entry_date: z.string().optional(),
     entry_time: z.string().optional()
   });
-  return { entry: svc.addManualDiaryEntry(schema.parse(req.body)) };
+  return { entry: await svc.addManualDiaryEntry(schema.parse(req.body)) };
 }));
 router.post('/diary/summary', wrap(async req => {
   const { period = 'daily', date = null } = req.body || {};
@@ -147,11 +155,11 @@ router.post('/diary/summary', wrap(async req => {
 
 /* ===================== AI ASSISTANT ===================== */
 router.get('/ai/history', wrap(async req => ({
-  messages: aiSvc.getChatHistory(req.query.session_id || 'default'),
-  actionLogs: aiSvc.getAiActionLogs(50)
+  messages: await aiSvc.getChatHistory(req.query.session_id || 'default'),
+  actionLogs: await aiSvc.getAiActionLogs(50)
 })));
 router.delete('/ai/history', wrap(async req => {
-  db.prepare('DELETE FROM ai_messages WHERE session_id = ?').run(req.query.session_id || 'default');
+  await aiSvc.clearChatHistory(req.query.session_id || 'default');
   return { cleared: true };
 }));
 router.post('/ai/chat', wrap(async req => {
@@ -177,13 +185,17 @@ router.post('/productivity/report', wrap(async req => {
 }));
 
 /* ===================== SETTINGS & BACKUP ===================== */
-router.get('/settings', wrap(async () => ({ settings: svc.getPublicSettings() })));
-router.put('/settings', wrap(async req => ({ settings: svc.updateSettings(req.body || {}) })));
-router.get('/export', (req, res) => {
-  const payload = svc.exportAllData();
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="personal-crm-backup-${new Date().toISOString().slice(0, 10)}.json"`);
-  res.send(JSON.stringify(payload, null, 2));
+router.get('/settings', wrap(async () => ({ settings: await svc.getPublicSettings() })));
+router.put('/settings', wrap(async req => ({ settings: await svc.updateSettings(req.body || {}) })));
+router.get('/export', async (req, res) => {
+  try {
+    const payload = await svc.exportAllData();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="personal-crm-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+    res.send(JSON.stringify(payload, null, 2));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 router.post('/restore', wrap(async req => svc.restoreBackupData(req.body)));
 

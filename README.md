@@ -87,8 +87,18 @@ Open **http://localhost:3000** in Chrome or Edge (recommended for full Web Speec
 
 ---
 
-## Deployment Notes
-- Works on any Node.js >= 22 host (Render, Railway, Fly.io, VPS, Docker).
-- Mount a persistent volume at `./data` so `crm.sqlite` persists across restarts.
-- Set `GEMINI_API_KEY` as a secret environment variable on your hosting platform.
-- Serve over HTTPS in production so Browser Push Notifications and Microphone permissions work seamlessly.
+## Deployment on Vercel + Supabase PostgreSQL
+
+This project is pre-configured for **Vercel Serverless Functions** (`vercel.json` + `api/index.js`) with **Supabase PostgreSQL** (`@supabase/supabase-js`):
+
+1. **Run the Safe Non-Destructive SQL Schema in Supabase**:
+   - Open your Supabase project (`https://thzhirfgodrsvvhzeecn.supabase.co`) → **SQL Editor → New Query**.
+   - Paste and run `supabase/personal_crm_schema.sql`.
+   - All tables use a dedicated `pcrm_` prefix with `CREATE TABLE IF NOT EXISTS`, so existing business tables and Storage buckets are never touched.
+2. **Add Environment Variables in Vercel** (*Project → Settings → Environment Variables*):
+   - `SUPABASE_URL` = `https://thzhirfgodrsvvhzeecn.supabase.co`
+   - `SUPABASE_SECRET_KEY` = *(your rotated secret key — server-side only)*
+   - `NEXT_PUBLIC_SUPABASE_URL` = `https://thzhirfgodrsvvhzeecn.supabase.co`
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` = *(your publishable key)*
+   - `GEMINI_API_KEY` = *(your Google Gemini API key — server-side only)*
+3. **Redeploy on Vercel** and verify `https://YOUR-SITE.vercel.app/api/health` returns `"ok": true` and `"database": "supabase"`.

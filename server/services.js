@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { db, getSettings, getSetting, setSetting, runTransaction } = require('./db');
+const store = require('./store');
 const {
   uid,
   getTimezone,
@@ -15,90 +15,106 @@ const {
   computeNextReminderTime
 } = require('./utils');
 
+function safeParseJson(str, fallback) {
+  try { return JSON.parse(str); } catch { return fallback; }
+}
+
+function normalizeTags(tags) {
+  if (Array.isArray(tags)) return [...new Set(tags.map(t => String(t).trim()).filter(Boolean))];
+  if (typeof tags === 'string') return [...new Set(tags.split(',').map(t => t.trim()).filter(Boolean))];
+  return [];
+}
+
+function capitalize(s = '') {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
 /* ===================== OVERDUE SYNC ===================== */
-function syncOverdueStatuses() {
+async function syncOverdueStatuses() {
   const nowIso = new Date().toISOString();
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const todayStr = formatInTimezone(new Date(), tz).date;
 
-  // Mark pending/in_progress tasks whose due_at is in the past (or due_date < today when no time) as overdue
-  db.prepare(`
-    UPDATE tasks
-    SET status = 'overdue', updated_at = ?
-    WHERE status IN ('pending', 'in_progress')
-      AND (
-        (due_at != '' AND due_at < ? AND (snoozed_until = '' OR snoozed_until < ?))
-        OR (due_at = '' AND due_date != '' AND due_date < ?)
-      )
-  `).run(nowIso, nowIso, nowIso, todayStr);
+  const tasks = await store.listAll('tasks');
+  for (const t of tasks) {
+    if (t.status === 'pending' || t.status === 'in_progress') {
+      const overdueByTime = t.due_at && t.due_at < nowIso && (!t.snoozed_until || t.snoozed_until < nowIso);
+      const overdueByDate = !t.due_at && t.due_date && t.due_date < todayStr;
+      if (overdueByTime || overdueByDate) {
+        await store.updateRow('tasks', t.id, { status: 'overdue', updated_at: nowIso });
+      }
+    }
+  }
 
-  // Mark upcoming/snoozed reminders whose remind_at / snoozed_until is in the past as overdue
-  db.prepare(`
-    UPDATE reminders
-    SET status = 'overdue', updated_at = ?
-    WHERE (status = 'upcoming' AND remind_at < ?)
-       OR (status = 'snoozed' AND snoozed_until != '' AND snoozed_until < ?)
-  `).run(nowIso, nowIso, nowIso);
+  const reminders = await store.listAll('reminders');
+  for (const r of reminders) {
+    if (
+      (r.status === 'upcoming' && r.remind_at && r.remind_at < nowIso) ||
+      (r.status === 'snoozed' && r.snoozed_until && r.snoozed_until < nowIso)
+    ) {
+      await store.updateRow('reminders', r.id, { status: 'overdue', updated_at: nowIso });
+    }
+  }
 }
 
 /* ===================== TASKS ===================== */
-function listTasks(filters = {}) {
-  syncOverdueStatuses();
-  const where = [];
-  const params = [];
+async function listTasks(filters = {}) {
+  await syncOverdueStatuses();
+  let rows = await store.listAll('tasks');
 
   if (filters.status && filters.status !== 'all') {
     if (filters.status === 'high_priority') {
-      where.push("priority = 'high' AND status NOT IN ('completed','cancelled')");
+      rows = rows.filter(t => t.priority === 'high' && t.status !== 'completed' && t.status !== 'cancelled');
     } else {
-      where.push('status = ?');
-      params.push(filters.status);
+      rows = rows.filter(t => t.status === filters.status);
     }
   }
   if (filters.priority && filters.priority !== 'all') {
-    where.push('priority = ?');
-    params.push(filters.priority);
+    rows = rows.filter(t => t.priority === filters.priority);
   }
   if (filters.category && filters.category !== 'all') {
-    where.push('category = ?');
-    params.push(filters.category);
+    rows = rows.filter(t => t.category === filters.category);
   }
   if (filters.due_date) {
-    where.push('due_date = ?');
-    params.push(filters.due_date);
+    rows = rows.filter(t => t.due_date === filters.due_date);
   }
   if (filters.q) {
-    const q = `%${String(filters.q).trim().toLowerCase()}%`;
-    where.push('(LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(category) LIKE ? OR LOWER(notes) LIKE ?)');
-    params.push(q, q, q, q);
+    const q = String(filters.q).trim().toLowerCase();
+    rows = rows.filter(t => `${t.title} ${t.description} ${t.category} ${t.notes}`.toLowerCase().includes(q));
   }
 
-  const orderMap = {
-    due_date: "CASE WHEN due_date = '' THEN 1 ELSE 0 END ASC, due_date ASC, due_time ASC, created_at DESC",
-    priority: "CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END ASC, due_date ASC, created_at DESC",
-    created_at: 'created_at DESC'
-  };
-  const orderBy = orderMap[filters.sort] || orderMap.due_date;
+  const prioRank = { high: 1, medium: 2, low: 3 };
+  const sort = filters.sort || 'due_date';
+  rows.sort((a, b) => {
+    if (sort === 'priority') {
+      return (prioRank[a.priority] || 2) - (prioRank[b.priority] || 2) || (a.due_date || '9999').localeCompare(b.due_date || '9999');
+    }
+    if (sort === 'created_at') {
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    }
+    const da = a.due_date || '9999-99-99', db2 = b.due_date || '9999-99-99';
+    return da.localeCompare(db2) || (a.due_time || '99:99').localeCompare(b.due_time || '99:99') || String(b.created_at).localeCompare(String(a.created_at));
+  });
 
-  const sql = `SELECT * FROM tasks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${orderBy}`;
-  return db.prepare(sql).all(...params);
+  return rows;
 }
 
-function getTaskById(id) {
-  return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+async function getTaskById(id) {
+  return store.getById('tasks', id);
 }
 
-function findTaskByQuery(query) {
+async function findTaskByQuery(query) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return null;
-  const exact = db.prepare("SELECT * FROM tasks WHERE LOWER(title) = ? AND status != 'completed' ORDER BY created_at DESC LIMIT 1").get(q);
-  if (exact) return exact;
-  return db.prepare("SELECT * FROM tasks WHERE LOWER(title) LIKE ? AND status != 'completed' ORDER BY created_at DESC LIMIT 1").get(`%${q}%`)
-    || db.prepare('SELECT * FROM tasks WHERE LOWER(title) LIKE ? ORDER BY created_at DESC LIMIT 1').get(`%${q}%`);
+  const rows = (await store.listAll('tasks')).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return rows.find(t => t.title.toLowerCase() === q && t.status !== 'completed')
+    || rows.find(t => t.title.toLowerCase().includes(q) && t.status !== 'completed')
+    || rows.find(t => t.title.toLowerCase().includes(q))
+    || null;
 }
 
-function createTask(input, opts = {}) {
-  const tz = getTimezone();
+async function createTask(input, opts = {}) {
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
   const id = uid('tsk');
   const title = String(input.title || '').trim();
@@ -111,32 +127,26 @@ function createTask(input, opts = {}) {
   const status = ['pending', 'in_progress', 'completed', 'overdue', 'cancelled'].includes(input.status) ? input.status : 'pending';
   const category = String(input.category || 'General').trim() || 'General';
 
-  db.prepare(`
-    INSERT INTO tasks (
-      id, title, description, due_date, due_time, due_at,
-      priority, category, status, notes, snoozed_until,
-      created_at, updated_at, completed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
-  `).run(
+  const task = await store.insertRow('tasks', {
     id,
     title,
-    String(input.description || '').trim(),
-    dueDate,
-    dueTime,
-    dueAt,
+    description: String(input.description || '').trim(),
+    due_date: dueDate,
+    due_time: dueTime,
+    due_at: dueAt,
     priority,
     category,
     status,
-    String(input.notes || '').trim(),
-    nowIso,
-    nowIso,
-    status === 'completed' ? nowIso : ''
-  );
+    notes: String(input.notes || '').trim(),
+    snoozed_until: '',
+    created_at: nowIso,
+    updated_at: nowIso,
+    completed_at: status === 'completed' ? nowIso : ''
+  });
 
-  // Optional auto-reminder if requested
   if (input.create_reminder && dueDate) {
     try {
-      createReminder({
+      await createReminder({
         title: `Task due: ${title}`,
         description: input.description || '',
         date: dueDate,
@@ -144,13 +154,11 @@ function createTask(input, opts = {}) {
         recurrence: 'none',
         related_task_id: id
       }, { skipDiary: true });
-    } catch {
-      // Ignore duplicate reminder errors
-    }
+    } catch {}
   }
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Created task: "${title}"${dueDate ? ` (due ${dueDate}${dueTime ? ' ' + dueTime : ''})` : ''}`,
       category: 'task',
       action_type: 'created',
@@ -159,14 +167,14 @@ function createTask(input, opts = {}) {
     });
   }
 
-  return getTaskById(id);
+  return task;
 }
 
-function updateTask(id, input, opts = {}) {
-  const existing = getTaskById(id);
+async function updateTask(id, input, opts = {}) {
+  const existing = await getTaskById(id);
   if (!existing) throw new Error('Task not found.');
 
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
   const title = input.title !== undefined ? String(input.title).trim() : existing.title;
   if (!title) throw new Error('Task title cannot be empty.');
@@ -180,38 +188,25 @@ function updateTask(id, input, opts = {}) {
   const notes = input.notes !== undefined ? String(input.notes).trim() : existing.notes;
   let status = ['pending', 'in_progress', 'completed', 'overdue', 'cancelled'].includes(input.status) ? input.status : existing.status;
 
-  // If rescheduled into the future and was overdue, reset to pending
   const isRescheduled = dueDate !== existing.due_date || dueTime !== existing.due_time;
   if (isRescheduled && status === 'overdue' && dueAt && dueAt > nowIso) {
     status = 'pending';
   }
+  const completedAt = status === 'completed' ? (existing.completed_at || nowIso) : '';
 
-  const completedAt = status === 'completed'
-    ? (existing.completed_at || nowIso)
-    : '';
-
-  db.prepare(`
-    UPDATE tasks SET
-      title = ?, description = ?, due_date = ?, due_time = ?, due_at = ?,
-      priority = ?, category = ?, status = ?, notes = ?,
-      snoozed_until = CASE WHEN ? THEN '' ELSE snoozed_until END,
-      updated_at = ?, completed_at = ?
-    WHERE id = ?
-  `).run(
-    title, description, dueDate, dueTime, dueAt,
+  const updated = await store.updateRow('tasks', id, {
+    title, description, due_date: dueDate, due_time: dueTime, due_at: dueAt,
     priority, category, status, notes,
-    isRescheduled ? 1 : 0,
-    nowIso, completedAt, id
-  );
+    snoozed_until: isRescheduled ? '' : existing.snoozed_until,
+    updated_at: nowIso, completed_at: completedAt
+  });
 
-  // Keep linked reminders in sync if rescheduled
   if (isRescheduled && dueDate) {
     const newRemindAt = localToUtcIso(dueDate, dueTime || '09:00', tz);
-    db.prepare(`
-      UPDATE reminders
-      SET date = ?, time = ?, remind_at = ?, status = 'upcoming', snoozed_until = '', updated_at = ?
-      WHERE related_task_id = ? AND status IN ('upcoming', 'overdue', 'snoozed')
-    `).run(dueDate, dueTime || '09:00', newRemindAt, nowIso, id);
+    const rems = (await store.listAll('reminders')).filter(r => r.related_task_id === id && ['upcoming', 'overdue', 'snoozed'].includes(r.status));
+    for (const r of rems) {
+      await store.updateRow('reminders', r.id, { date: dueDate, time: dueTime || '09:00', remind_at: newRemindAt, status: 'upcoming', snoozed_until: '', updated_at: nowIso });
+    }
   }
 
   if (!opts.skipDiary) {
@@ -224,36 +219,27 @@ function updateTask(id, input, opts = {}) {
         ? `Rescheduled task "${title}" to ${dueDate}${dueTime ? ' at ' + dueTime : ''}`
         : `Edited task: "${title}"`;
 
-    logDiary({
-      description: desc,
-      category: 'task',
-      action_type: actionType,
-      related_entity_type: 'task',
-      related_entity_id: id
-    });
+    await logDiary({ description: desc, category: 'task', action_type: actionType, related_entity_type: 'task', related_entity_id: id });
   }
 
-  return getTaskById(id);
+  return updated;
 }
 
-function completeTask(id, opts = {}) {
-  const existing = getTaskById(id);
+async function completeTask(id, opts = {}) {
+  const existing = await getTaskById(id);
   if (!existing) throw new Error('Task not found.');
   if (existing.status === 'completed') return existing;
 
   const nowIso = new Date().toISOString();
-  db.prepare(`
-    UPDATE tasks SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ?
-  `).run(nowIso, nowIso, id);
+  const updated = await store.updateRow('tasks', id, { status: 'completed', completed_at: nowIso, updated_at: nowIso });
 
-  // Also complete any linked pending reminders
-  db.prepare(`
-    UPDATE reminders SET status = 'completed', completed_at = ?, updated_at = ?
-    WHERE related_task_id = ? AND status IN ('upcoming', 'overdue', 'snoozed')
-  `).run(nowIso, nowIso, id);
+  const rems = (await store.listAll('reminders')).filter(r => r.related_task_id === id && ['upcoming', 'overdue', 'snoozed'].includes(r.status));
+  for (const r of rems) {
+    await store.updateRow('reminders', r.id, { status: 'completed', completed_at: nowIso, updated_at: nowIso });
+  }
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Completed task: "${existing.title}"`,
       category: 'task',
       action_type: 'completed',
@@ -263,14 +249,14 @@ function completeTask(id, opts = {}) {
     });
   }
 
-  return getTaskById(id);
+  return updated;
 }
 
-function snoozeTask(id, { minutes, until_iso } = {}) {
-  const existing = getTaskById(id);
+async function snoozeTask(id, { minutes, until_iso } = {}) {
+  const existing = await getTaskById(id);
   if (!existing) throw new Error('Task not found.');
 
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const targetDate = until_iso
     ? new Date(until_iso)
     : new Date(Date.now() + (Math.max(1, Number(minutes) || 30) * 60000));
@@ -279,34 +265,29 @@ function snoozeTask(id, { minutes, until_iso } = {}) {
   const { date, time, iso } = formatInTimezone(targetDate, tz);
   const nowIso = new Date().toISOString();
 
-  db.prepare(`
-    UPDATE tasks
-    SET snoozed_until = ?, due_date = ?, due_time = ?, due_at = ?,
-        status = CASE WHEN status = 'overdue' THEN 'pending' ELSE status END,
-        updated_at = ?
-    WHERE id = ?
-  `).run(iso, date, time, iso, nowIso, id);
+  const updated = await store.updateRow('tasks', id, {
+    snoozed_until: iso,
+    due_date: date,
+    due_time: time,
+    due_at: iso,
+    status: existing.status === 'overdue' ? 'pending' : existing.status,
+    updated_at: nowIso
+  });
 
-  // Also create or update a linked reminder so the user is actually reminded at snooze time!
-  const linked = db.prepare("SELECT * FROM reminders WHERE related_task_id = ? AND status != 'completed' LIMIT 1").get(id);
+  const linked = (await store.listAll('reminders')).find(r => r.related_task_id === id && r.status !== 'completed');
   if (linked) {
-    db.prepare(`
-      UPDATE reminders SET date = ?, time = ?, remind_at = ?, snoozed_until = ?, status = 'snoozed', updated_at = ? WHERE id = ?
-    `).run(date, time, iso, iso, nowIso, linked.id);
+    await store.updateRow('reminders', linked.id, { date, time, remind_at: iso, snoozed_until: iso, status: 'snoozed', updated_at: nowIso });
   } else {
     try {
-      createReminder({
+      await createReminder({
         title: `Snoozed task: ${existing.title}`,
         description: existing.description || '',
-        date,
-        time,
-        recurrence: 'none',
-        related_task_id: id
+        date, time, recurrence: 'none', related_task_id: id
       }, { skipDiary: true });
-    } catch { /* ignore */ }
+    } catch {}
   }
 
-  logDiary({
+  await logDiary({
     description: `Snoozed task "${existing.title}" until ${date} ${time}`,
     category: 'task',
     action_type: 'snoozed',
@@ -314,15 +295,15 @@ function snoozeTask(id, { minutes, until_iso } = {}) {
     related_entity_id: id
   });
 
-  return getTaskById(id);
+  return updated;
 }
 
-function deleteTask(id, opts = {}) {
-  const existing = getTaskById(id);
+async function deleteTask(id, opts = {}) {
+  const existing = await getTaskById(id);
   if (!existing) throw new Error('Task not found.');
-  db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+  await store.deleteRow('tasks', id);
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Deleted task: "${existing.title}"`,
       category: 'task',
       action_type: 'deleted',
@@ -333,61 +314,53 @@ function deleteTask(id, opts = {}) {
   return existing;
 }
 
-function bulkRescheduleTasks(taskIds, newDate, newTime = '') {
-  const tz = getTimezone();
+async function bulkRescheduleTasks(taskIds, newDate, newTime = '') {
   const updated = [];
-  runTransaction(() => {
-    for (const id of taskIds) {
-      const t = getTaskById(id);
-      if (!t) continue;
-      updated.push(updateTask(id, {
-        due_date: newDate,
-        due_time: newTime || t.due_time || ''
-      }, { skipDiary: true }));
-    }
-    if (updated.length) {
-      logDiary({
-        description: `Bulk rescheduled ${updated.length} task(s) to ${newDate}${newTime ? ' ' + newTime : ''}`,
-        category: 'task',
-        action_type: 'rescheduled',
-        related_entity_type: 'task',
-        related_entity_id: updated[0].id
-      });
-    }
-  });
+  for (const id of taskIds) {
+    const t = await getTaskById(id);
+    if (!t) continue;
+    updated.push(await updateTask(id, { due_date: newDate, due_time: newTime || t.due_time || '' }, { skipDiary: true }));
+  }
+  if (updated.length) {
+    await logDiary({
+      description: `Bulk rescheduled ${updated.length} task(s) to ${newDate}${newTime ? ' ' + newTime : ''}`,
+      category: 'task',
+      action_type: 'rescheduled',
+      related_entity_type: 'task',
+      related_entity_id: updated[0].id
+    });
+  }
   return updated;
 }
 
 /* ===================== REMINDERS ===================== */
-function listReminders(filters = {}) {
-  syncOverdueStatuses();
-  const where = [];
-  const params = [];
+async function listReminders(filters = {}) {
+  await syncOverdueStatuses();
+  let rows = await store.listAll('reminders');
 
   if (filters.status && filters.status !== 'all') {
     if (filters.status === 'active') {
-      where.push("status IN ('upcoming','overdue','snoozed')");
+      rows = rows.filter(r => ['upcoming', 'overdue', 'snoozed'].includes(r.status));
     } else {
-      where.push('status = ?');
-      params.push(filters.status);
+      rows = rows.filter(r => r.status === filters.status);
     }
   }
   if (filters.q) {
-    const q = `%${String(filters.q).trim().toLowerCase()}%`;
-    where.push('(LOWER(title) LIKE ? OR LOWER(description) LIKE ?)');
-    params.push(q, q);
+    const q = String(filters.q).trim().toLowerCase();
+    rows = rows.filter(r => `${r.title} ${r.description}`.toLowerCase().includes(q));
   }
 
-  const sql = `SELECT * FROM reminders ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE status WHEN 'overdue' THEN 1 WHEN 'snoozed' THEN 2 WHEN 'upcoming' THEN 3 ELSE 4 END ASC, remind_at ASC`;
-  return db.prepare(sql).all(...params);
+  const rank = { overdue: 1, snoozed: 2, upcoming: 3, completed: 4, cancelled: 5 };
+  rows.sort((a, b) => (rank[a.status] || 9) - (rank[b.status] || 9) || String(a.remind_at).localeCompare(String(b.remind_at)));
+  return rows;
 }
 
-function getReminderById(id) {
-  return db.prepare('SELECT * FROM reminders WHERE id = ?').get(id);
+async function getReminderById(id) {
+  return store.getById('reminders', id);
 }
 
-function createReminder(input, opts = {}) {
-  const tz = getTimezone();
+async function createReminder(input, opts = {}) {
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
   const title = String(input.title || '').trim();
   if (!title) throw new Error('Reminder title is required.');
@@ -397,53 +370,44 @@ function createReminder(input, opts = {}) {
   const remindAt = input.remind_at || localToUtcIso(date, time, tz);
   if (!remindAt) throw new Error('Valid date and time are required.');
 
-  const recurrence = ['none', 'daily', 'weekly', 'monthly', 'custom'].includes(input.recurrence)
-    ? input.recurrence
-    : 'none';
+  const recurrence = ['none', 'daily', 'weekly', 'monthly', 'custom'].includes(input.recurrence) ? input.recurrence : 'none';
   const interval = Math.max(1, Number(input.recurrence_interval) || 1);
   const days = Array.isArray(input.recurrence_days)
     ? JSON.stringify(input.recurrence_days)
     : (typeof input.recurrence_days === 'string' ? input.recurrence_days : '[]');
 
-  // Prevent duplicate active reminders with identical title + timestamp
   const dedupeKey = `${title.toLowerCase()}|${date}|${time}|${recurrence}`;
-  const existing = db.prepare("SELECT * FROM reminders WHERE dedupe_key = ? AND status IN ('upcoming','snoozed','overdue')").get(dedupeKey);
-  if (existing) {
-    return existing;
-  }
+  const allRems = await store.listAll('reminders');
+  const existing = allRems.find(r => r.dedupe_key === dedupeKey && ['upcoming', 'snoozed', 'overdue'].includes(r.status));
+  if (existing) return existing;
 
   const id = uid('rem');
   const status = remindAt < nowIso ? 'overdue' : 'upcoming';
 
-  db.prepare(`
-    INSERT INTO reminders (
-      id, title, description, remind_at, date, time,
-      recurrence, recurrence_interval, recurrence_days,
-      status, snoozed_until, last_notified_at, sound_enabled,
-      related_task_id, related_event_id, dedupe_key,
-      created_at, updated_at, completed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, '')
-  `).run(
+  const created = await store.insertRow('reminders', {
     id,
     title,
-    String(input.description || '').trim(),
-    remindAt,
+    description: String(input.description || '').trim(),
+    remind_at: remindAt,
     date,
     time,
     recurrence,
-    interval,
-    days,
+    recurrence_interval: interval,
+    recurrence_days: days,
     status,
-    input.sound_enabled === false || input.sound_enabled === 0 ? 0 : 1,
-    input.related_task_id || null,
-    input.related_event_id || null,
-    dedupeKey,
-    nowIso,
-    nowIso
-  );
+    snoozed_until: '',
+    last_notified_at: '',
+    sound_enabled: input.sound_enabled === false || input.sound_enabled === 0 ? 0 : 1,
+    related_task_id: input.related_task_id || null,
+    related_event_id: input.related_event_id || null,
+    dedupe_key: dedupeKey,
+    created_at: nowIso,
+    updated_at: nowIso,
+    completed_at: ''
+  });
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Created reminder: "${title}" for ${date} at ${time}${recurrence !== 'none' ? ` (${recurrence})` : ''}`,
       category: 'reminder',
       action_type: 'created',
@@ -452,23 +416,21 @@ function createReminder(input, opts = {}) {
     });
   }
 
-  return getReminderById(id);
+  return created;
 }
 
-function updateReminder(id, input, opts = {}) {
-  const existing = getReminderById(id);
+async function updateReminder(id, input, opts = {}) {
+  const existing = await getReminderById(id);
   if (!existing) throw new Error('Reminder not found.');
 
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
   const title = input.title !== undefined ? String(input.title).trim() : existing.title;
   const description = input.description !== undefined ? String(input.description).trim() : existing.description;
   const date = input.date || existing.date;
   const time = input.time || existing.time;
   const remindAt = input.remind_at || localToUtcIso(date, time, tz);
-  const recurrence = ['none', 'daily', 'weekly', 'monthly', 'custom'].includes(input.recurrence)
-    ? input.recurrence
-    : existing.recurrence;
+  const recurrence = ['none', 'daily', 'weekly', 'monthly', 'custom'].includes(input.recurrence) ? input.recurrence : existing.recurrence;
   const interval = input.recurrence_interval !== undefined ? Math.max(1, Number(input.recurrence_interval) || 1) : existing.recurrence_interval;
   const days = input.recurrence_days !== undefined
     ? (Array.isArray(input.recurrence_days) ? JSON.stringify(input.recurrence_days) : String(input.recurrence_days))
@@ -476,21 +438,15 @@ function updateReminder(id, input, opts = {}) {
   const soundEnabled = input.sound_enabled !== undefined ? (input.sound_enabled ? 1 : 0) : existing.sound_enabled;
   const status = input.status || (remindAt > nowIso ? 'upcoming' : existing.status);
 
-  db.prepare(`
-    UPDATE reminders SET
-      title = ?, description = ?, date = ?, time = ?, remind_at = ?,
-      recurrence = ?, recurrence_interval = ?, recurrence_days = ?,
-      sound_enabled = ?, status = ?, snoozed_until = '',
-      last_notified_at = '', dedupe_key = NULL, updated_at = ?
-    WHERE id = ?
-  `).run(
-    title, description, date, time, remindAt,
-    recurrence, interval, days,
-    soundEnabled, status, nowIso, id
-  );
+  const updated = await store.updateRow('reminders', id, {
+    title, description, date, time, remind_at: remindAt,
+    recurrence, recurrence_interval: interval, recurrence_days: days,
+    sound_enabled: soundEnabled, status, snoozed_until: '',
+    last_notified_at: '', dedupe_key: null, updated_at: nowIso
+  });
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Updated reminder: "${title}" (${date} at ${time})`,
       category: 'reminder',
       action_type: 'edited',
@@ -499,14 +455,14 @@ function updateReminder(id, input, opts = {}) {
     });
   }
 
-  return getReminderById(id);
+  return updated;
 }
 
-function snoozeReminder(id, { minutes, until_iso } = {}) {
-  const existing = getReminderById(id);
+async function snoozeReminder(id, { minutes, until_iso } = {}) {
+  const existing = await getReminderById(id);
   if (!existing) throw new Error('Reminder not found.');
 
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const target = until_iso
     ? new Date(until_iso)
     : new Date(Date.now() + (Math.max(1, Number(minutes) || 15) * 60000));
@@ -515,13 +471,11 @@ function snoozeReminder(id, { minutes, until_iso } = {}) {
   const { date, time, iso } = formatInTimezone(target, tz);
   const nowIso = new Date().toISOString();
 
-  db.prepare(`
-    UPDATE reminders
-    SET date = ?, time = ?, remind_at = ?, snoozed_until = ?, status = 'snoozed', last_notified_at = '', updated_at = ?
-    WHERE id = ?
-  `).run(date, time, iso, iso, nowIso, id);
+  const updated = await store.updateRow('reminders', id, {
+    date, time, remind_at: iso, snoozed_until: iso, status: 'snoozed', last_notified_at: '', updated_at: nowIso
+  });
 
-  logDiary({
+  await logDiary({
     description: `Snoozed reminder "${existing.title}" until ${date} ${time}`,
     category: 'reminder',
     action_type: 'snoozed',
@@ -529,41 +483,39 @@ function snoozeReminder(id, { minutes, until_iso } = {}) {
     related_entity_id: id
   });
 
-  return getReminderById(id);
+  return updated;
 }
 
-function completeReminder(id) {
-  const existing = getReminderById(id);
+async function completeReminder(id) {
+  const existing = await getReminderById(id);
   if (!existing) throw new Error('Reminder not found.');
 
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
 
   if (existing.recurrence && existing.recurrence !== 'none') {
     const next = computeNextReminderTime(existing, tz);
     if (next) {
-      db.prepare(`
-        UPDATE reminders
-        SET date = ?, time = ?, remind_at = ?, status = 'upcoming', snoozed_until = '', last_notified_at = '', updated_at = ?
-        WHERE id = ?
-      `).run(next.date, next.time, next.remind_at, nowIso, id);
-
-      logDiary({
+      const updated = await store.updateRow('reminders', id, {
+        date: next.date, time: next.time, remind_at: next.remind_at,
+        status: 'upcoming', snoozed_until: '', last_notified_at: '', updated_at: nowIso
+      });
+      await logDiary({
         description: `Completed recurring reminder: "${existing.title}" (next scheduled for ${next.date} ${next.time})`,
         category: 'reminder',
         action_type: 'completed',
         related_entity_type: 'reminder',
         related_entity_id: id
       });
-      return getReminderById(id);
+      return updated;
     }
   }
 
-  db.prepare(`
-    UPDATE reminders SET status = 'completed', completed_at = ?, updated_at = ?, dedupe_key = NULL WHERE id = ?
-  `).run(nowIso, nowIso, id);
+  const updated = await store.updateRow('reminders', id, {
+    status: 'completed', completed_at: nowIso, updated_at: nowIso, dedupe_key: null
+  });
 
-  logDiary({
+  await logDiary({
     description: `Completed reminder: "${existing.title}"`,
     category: 'reminder',
     action_type: 'completed',
@@ -571,14 +523,14 @@ function completeReminder(id) {
     related_entity_id: id
   });
 
-  return getReminderById(id);
+  return updated;
 }
 
-function deleteReminder(id) {
-  const existing = getReminderById(id);
+async function deleteReminder(id) {
+  const existing = await getReminderById(id);
   if (!existing) throw new Error('Reminder not found.');
-  db.prepare('DELETE FROM reminders WHERE id = ?').run(id);
-  logDiary({
+  await store.deleteRow('reminders', id);
+  await logDiary({
     description: `Deleted reminder: "${existing.title}"`,
     category: 'reminder',
     action_type: 'deleted',
@@ -588,43 +540,47 @@ function deleteReminder(id) {
   return existing;
 }
 
-/* ===================== NOTES ===================== */
-function listNotes(filters = {}) {
-  const where = [];
-  const params = [];
-
-  if (filters.category && filters.category !== 'all') {
-    where.push('category = ?');
-    params.push(filters.category);
+async function getDueRemindersToNotify() {
+  await syncOverdueStatuses();
+  const nowIso = new Date().toISOString();
+  const fiveMinAgo = new Date(Date.now() - 5 * 60000).toISOString();
+  const all = await store.listAll('reminders');
+  const due = all.filter(r =>
+    ['upcoming', 'snoozed', 'overdue'].includes(r.status) &&
+    ((r.status === 'snoozed' && r.snoozed_until && r.snoozed_until <= nowIso) ||
+      (r.status !== 'snoozed' && r.remind_at <= nowIso)) &&
+    (!r.last_notified_at || r.last_notified_at < fiveMinAgo)
+  );
+  for (const r of due) {
+    await store.updateRow('reminders', r.id, { last_notified_at: nowIso, updated_at: nowIso });
   }
-  if (filters.pinned === 'true' || filters.pinned === true) {
-    where.push('pinned = 1');
-  }
-  if (filters.tag) {
-    where.push('LOWER(tags) LIKE ?');
-    params.push(`%${String(filters.tag).toLowerCase()}%`);
-  }
-  if (filters.q) {
-    const q = `%${String(filters.q).trim().toLowerCase()}%`;
-    where.push('(LOWER(title) LIKE ? OR LOWER(plain_text) LIKE ? OR LOWER(tags) LIKE ? OR LOWER(category) LIKE ?)');
-    params.push(q, q, q, q);
-  }
-
-  const sql = `SELECT * FROM notes ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY pinned DESC, updated_at DESC`;
-  return db.prepare(sql).all(...params).map(n => ({
-    ...n,
-    pinned: Boolean(n.pinned),
-    tags: safeParseJson(n.tags, [])
+  return due.map(r => ({
+    id: r.id, title: r.title, description: r.description, date: r.date, time: r.time,
+    recurrence: r.recurrence, sound_enabled: Boolean(r.sound_enabled), related_task_id: r.related_task_id
   }));
 }
 
-function getNoteById(id) {
-  const n = db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+/* ===================== NOTES ===================== */
+async function listNotes(filters = {}) {
+  let rows = await store.listAll('notes');
+  if (filters.category && filters.category !== 'all') rows = rows.filter(n => n.category === filters.category);
+  if (filters.pinned === 'true' || filters.pinned === true) rows = rows.filter(n => Boolean(n.pinned));
+  if (filters.tag) rows = rows.filter(n => String(n.tags || '').toLowerCase().includes(String(filters.tag).toLowerCase()));
+  if (filters.q) {
+    const q = String(filters.q).trim().toLowerCase();
+    rows = rows.filter(n => `${n.title} ${n.plain_text} ${n.tags} ${n.category}`.toLowerCase().includes(q));
+  }
+  rows.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || String(b.updated_at).localeCompare(String(a.updated_at)));
+  return rows.map(n => ({ ...n, pinned: Boolean(n.pinned), tags: safeParseJson(n.tags, []) }));
+}
+
+async function getNoteById(id) {
+  const n = await store.getById('notes', id);
   if (!n) return null;
   return { ...n, pinned: Boolean(n.pinned), tags: safeParseJson(n.tags, []) };
 }
 
-function createNote(input, opts = {}) {
+async function createNote(input, opts = {}) {
   const nowIso = new Date().toISOString();
   const title = String(input.title || '').trim();
   if (!title) throw new Error('Note title is required.');
@@ -637,13 +593,13 @@ function createNote(input, opts = {}) {
   const source = ['manual', 'ai', 'voice'].includes(input.source) ? input.source : 'manual';
   const id = uid('not');
 
-  db.prepare(`
-    INSERT INTO notes (id, title, content, plain_text, category, tags, pinned, source, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, title, content, plainText, category, JSON.stringify(tags), pinned, source, nowIso, nowIso);
+  await store.insertRow('notes', {
+    id, title, content, plain_text: plainText, category, tags: JSON.stringify(tags),
+    pinned, source, created_at: nowIso, updated_at: nowIso
+  });
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Created note: "${title}"${source !== 'manual' ? ` (via ${source})` : ''}`,
       category: 'note',
       action_type: 'created',
@@ -655,27 +611,25 @@ function createNote(input, opts = {}) {
   return getNoteById(id);
 }
 
-function updateNote(id, input, opts = {}) {
-  const existing = getNoteById(id);
+async function updateNote(id, input, opts = {}) {
+  const existing = await getNoteById(id);
   if (!existing) throw new Error('Note not found.');
 
   const nowIso = new Date().toISOString();
   const title = input.title !== undefined ? String(input.title).trim() : existing.title;
   if (!title) throw new Error('Note title cannot be empty.');
-
   const content = input.content !== undefined ? sanitizeNoteHtml(input.content) : existing.content;
   const plainText = stripHtml(content);
   const category = input.category !== undefined ? (String(input.category).trim() || 'General') : existing.category;
   const tags = input.tags !== undefined ? normalizeTags(input.tags) : existing.tags;
   const pinned = input.pinned !== undefined ? (input.pinned ? 1 : 0) : (existing.pinned ? 1 : 0);
 
-  db.prepare(`
-    UPDATE notes SET title = ?, content = ?, plain_text = ?, category = ?, tags = ?, pinned = ?, updated_at = ?
-    WHERE id = ?
-  `).run(title, content, plainText, category, JSON.stringify(tags), pinned, nowIso, id);
+  await store.updateRow('notes', id, {
+    title, content, plain_text: plainText, category, tags: JSON.stringify(tags), pinned, updated_at: nowIso
+  });
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Edited note: "${title}"`,
       category: 'note',
       action_type: 'edited',
@@ -687,11 +641,11 @@ function updateNote(id, input, opts = {}) {
   return getNoteById(id);
 }
 
-function deleteNote(id) {
-  const existing = getNoteById(id);
+async function deleteNote(id) {
+  const existing = await getNoteById(id);
   if (!existing) throw new Error('Note not found.');
-  db.prepare('DELETE FROM notes WHERE id = ?').run(id);
-  logDiary({
+  await store.deleteRow('notes', id);
+  await logDiary({
     description: `Deleted note: "${existing.title}"`,
     category: 'note',
     action_type: 'deleted',
@@ -702,41 +656,23 @@ function deleteNote(id) {
 }
 
 /* ===================== SCHEDULE EVENTS ===================== */
-function listScheduleEvents(filters = {}) {
-  const where = [];
-  const params = [];
-
-  if (filters.from) {
-    where.push('start_date >= ?');
-    params.push(filters.from);
-  }
-  if (filters.to) {
-    where.push('start_date <= ?');
-    params.push(filters.to);
-  }
-  if (filters.date) {
-    where.push('start_date = ?');
-    params.push(filters.date);
-  }
-  if (filters.event_type && filters.event_type !== 'all') {
-    where.push('event_type = ?');
-    params.push(filters.event_type);
-  }
-  if (filters.status && filters.status !== 'all') {
-    where.push('status = ?');
-    params.push(filters.status);
-  }
-
-  const sql = `SELECT * FROM schedule_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY start_date ASC, start_time ASC`;
-  return db.prepare(sql).all(...params);
+async function listScheduleEvents(filters = {}) {
+  let rows = await store.listAll('schedule_events');
+  if (filters.from) rows = rows.filter(e => e.start_date >= filters.from);
+  if (filters.to) rows = rows.filter(e => e.start_date <= filters.to);
+  if (filters.date) rows = rows.filter(e => e.start_date === filters.date);
+  if (filters.event_type && filters.event_type !== 'all') rows = rows.filter(e => e.event_type === filters.event_type);
+  if (filters.status && filters.status !== 'all') rows = rows.filter(e => e.status === filters.status);
+  rows.sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)) || String(a.start_time).localeCompare(String(b.start_time)));
+  return rows;
 }
 
-function getScheduleEventById(id) {
-  return db.prepare('SELECT * FROM schedule_events WHERE id = ?').get(id);
+async function getScheduleEventById(id) {
+  return store.getById('schedule_events', id);
 }
 
-function createScheduleEvent(input, opts = {}) {
-  const tz = getTimezone();
+async function createScheduleEvent(input, opts = {}) {
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
   const title = String(input.title || '').trim();
   if (!title) throw new Error('Event title is required.');
@@ -746,55 +682,34 @@ function createScheduleEvent(input, opts = {}) {
   const endTime = input.end_time || '';
   const startAt = localToUtcIso(startDate, startTime, tz);
   const endAt = endTime ? localToUtcIso(startDate, endTime, tz) : '';
-  const eventType = ['appointment', 'meeting', 'personal', 'task'].includes(input.event_type)
-    ? input.event_type
-    : 'appointment';
+  const eventType = ['appointment', 'meeting', 'personal', 'task'].includes(input.event_type) ? input.event_type : 'appointment';
   const reminderMinutes = input.reminder_minutes !== undefined ? Number(input.reminder_minutes) : 15;
   const id = uid('evt');
 
-  db.prepare(`
-    INSERT INTO schedule_events (
-      id, title, description, event_type, start_date, start_time, end_time,
-      start_at, end_at, location, status, related_task_id, reminder_minutes,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)
-  `).run(
-    id,
-    title,
-    String(input.description || '').trim(),
-    eventType,
-    startDate,
-    startTime,
-    endTime,
-    startAt,
-    endAt,
-    String(input.location || '').trim(),
-    input.related_task_id || null,
-    Number.isFinite(reminderMinutes) ? reminderMinutes : 15,
-    nowIso,
-    nowIso
-  );
+  const created = await store.insertRow('schedule_events', {
+    id, title, description: String(input.description || '').trim(), event_type: eventType,
+    start_date: startDate, start_time: startTime, end_time: endTime, start_at: startAt, end_at: endAt,
+    location: String(input.location || '').trim(), status: 'scheduled',
+    related_task_id: input.related_task_id || null,
+    reminder_minutes: Number.isFinite(reminderMinutes) ? reminderMinutes : 15,
+    created_at: nowIso, updated_at: nowIso
+  });
 
-  // Connect scheduled event with a reminder if reminder_minutes >= 0
   if (input.create_reminder !== false && reminderMinutes >= 0) {
     const remindDt = new Date(new Date(startAt).getTime() - reminderMinutes * 60000);
     const fmt = formatInTimezone(remindDt, tz);
     try {
-      createReminder({
+      await createReminder({
         title: `${capitalize(eventType)}: ${title}`,
         description: input.location ? `Location: ${input.location}` : (input.description || ''),
-        date: fmt.date,
-        time: fmt.time,
-        remind_at: fmt.iso,
-        recurrence: 'none',
-        related_event_id: id,
-        related_task_id: input.related_task_id || null
+        date: fmt.date, time: fmt.time, remind_at: fmt.iso, recurrence: 'none',
+        related_event_id: id, related_task_id: input.related_task_id || null
       }, { skipDiary: true });
-    } catch { /* ignore duplicate */ }
+    } catch {}
   }
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: `Scheduled ${eventType}: "${title}" on ${startDate} at ${startTime}`,
       category: 'schedule',
       action_type: 'created',
@@ -803,20 +718,18 @@ function createScheduleEvent(input, opts = {}) {
     });
   }
 
-  return getScheduleEventById(id);
+  return created;
 }
 
-function updateScheduleEvent(id, input, opts = {}) {
-  const existing = getScheduleEventById(id);
+async function updateScheduleEvent(id, input, opts = {}) {
+  const existing = await getScheduleEventById(id);
   if (!existing) throw new Error('Schedule event not found.');
 
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const nowIso = new Date().toISOString();
   const title = input.title !== undefined ? String(input.title).trim() : existing.title;
   const description = input.description !== undefined ? String(input.description).trim() : existing.description;
-  const eventType = ['appointment', 'meeting', 'personal', 'task'].includes(input.event_type)
-    ? input.event_type
-    : existing.event_type;
+  const eventType = ['appointment', 'meeting', 'personal', 'task'].includes(input.event_type) ? input.event_type : existing.event_type;
   const startDate = input.start_date || existing.start_date;
   const startTime = input.start_time || existing.start_time;
   const endTime = input.end_time !== undefined ? input.end_time : existing.end_time;
@@ -824,27 +737,24 @@ function updateScheduleEvent(id, input, opts = {}) {
   const endAt = endTime ? localToUtcIso(startDate, endTime, tz) : '';
   const location = input.location !== undefined ? String(input.location).trim() : existing.location;
   const status = ['scheduled', 'completed', 'cancelled'].includes(input.status) ? input.status : existing.status;
-
   const isRescheduled = startDate !== existing.start_date || startTime !== existing.start_time;
 
-  db.prepare(`
-    UPDATE schedule_events SET
-      title = ?, description = ?, event_type = ?, start_date = ?, start_time = ?, end_time = ?,
-      start_at = ?, end_at = ?, location = ?, status = ?, updated_at = ?
-    WHERE id = ?
-  `).run(title, description, eventType, startDate, startTime, endTime, startAt, endAt, location, status, nowIso, id);
+  const updated = await store.updateRow('schedule_events', id, {
+    title, description, event_type: eventType, start_date: startDate, start_time: startTime,
+    end_time: endTime, start_at: startAt, end_at: endAt, location, status, updated_at: nowIso
+  });
 
   if (isRescheduled) {
     const remindDt = new Date(new Date(startAt).getTime() - (existing.reminder_minutes || 15) * 60000);
     const fmt = formatInTimezone(remindDt, tz);
-    db.prepare(`
-      UPDATE reminders SET date = ?, time = ?, remind_at = ?, status = 'upcoming', snoozed_until = '', updated_at = ?
-      WHERE related_event_id = ? AND status IN ('upcoming','overdue','snoozed')
-    `).run(fmt.date, fmt.time, fmt.iso, nowIso, id);
+    const rems = (await store.listAll('reminders')).filter(r => r.related_event_id === id && ['upcoming', 'overdue', 'snoozed'].includes(r.status));
+    for (const r of rems) {
+      await store.updateRow('reminders', r.id, { date: fmt.date, time: fmt.time, remind_at: fmt.iso, status: 'upcoming', snoozed_until: '', updated_at: nowIso });
+    }
   }
 
   if (!opts.skipDiary) {
-    logDiary({
+    await logDiary({
       description: isRescheduled
         ? `Rescheduled ${eventType} "${title}" to ${startDate} at ${startTime}`
         : `Updated ${eventType}: "${title}"`,
@@ -855,14 +765,14 @@ function updateScheduleEvent(id, input, opts = {}) {
     });
   }
 
-  return getScheduleEventById(id);
+  return updated;
 }
 
-function deleteScheduleEvent(id) {
-  const existing = getScheduleEventById(id);
+async function deleteScheduleEvent(id) {
+  const existing = await getScheduleEventById(id);
   if (!existing) throw new Error('Schedule event not found.');
-  db.prepare('DELETE FROM schedule_events WHERE id = ?').run(id);
-  logDiary({
+  await store.deleteRow('schedule_events', id);
+  await logDiary({
     description: `Deleted ${existing.event_type}: "${existing.title}"`,
     category: 'schedule',
     action_type: 'deleted',
@@ -873,43 +783,24 @@ function deleteScheduleEvent(id) {
 }
 
 /* ===================== DIARY ===================== */
-function listDiaryEntries(filters = {}) {
-  const where = [];
-  const params = [];
-
-  if (filters.date) {
-    where.push('entry_date = ?');
-    params.push(filters.date);
-  }
-  if (filters.from) {
-    where.push('entry_date >= ?');
-    params.push(filters.from);
-  }
-  if (filters.to) {
-    where.push('entry_date <= ?');
-    params.push(filters.to);
-  }
-  if (filters.category && filters.category !== 'all') {
-    where.push('category = ?');
-    params.push(filters.category);
-  }
-  if (filters.source && filters.source !== 'all') {
-    where.push('source = ?');
-    params.push(filters.source);
-  }
+async function listDiaryEntries(filters = {}) {
+  let rows = await store.listAll('diary_entries');
+  if (filters.date) rows = rows.filter(e => e.entry_date === filters.date);
+  if (filters.from) rows = rows.filter(e => e.entry_date >= filters.from);
+  if (filters.to) rows = rows.filter(e => e.entry_date <= filters.to);
+  if (filters.category && filters.category !== 'all') rows = rows.filter(e => e.category === filters.category);
+  if (filters.source && filters.source !== 'all') rows = rows.filter(e => e.source === filters.source);
   if (filters.q) {
-    const q = `%${String(filters.q).trim().toLowerCase()}%`;
-    where.push('(LOWER(description) LIKE ? OR LOWER(category) LIKE ? OR LOWER(action_type) LIKE ?)');
-    params.push(q, q, q);
+    const q = String(filters.q).trim().toLowerCase();
+    rows = rows.filter(e => `${e.description} ${e.category} ${e.action_type}`.toLowerCase().includes(q));
   }
-
+  rows.sort((a, b) => String(b.entry_date).localeCompare(String(a.entry_date)) || String(b.timestamp).localeCompare(String(a.timestamp)));
   const limit = Math.min(500, Math.max(1, Number(filters.limit) || 200));
-  const sql = `SELECT * FROM diary_entries ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY entry_date DESC, timestamp DESC LIMIT ?`;
-  return db.prepare(sql).all(...params, limit);
+  return rows.slice(0, limit);
 }
 
-function addManualDiaryEntry({ description, category = 'manual', entry_date, entry_time }) {
-  const tz = getTimezone();
+async function addManualDiaryEntry({ description, category = 'manual', entry_date, entry_time }) {
+  const tz = await getTimezone();
   const now = formatInTimezone(new Date(), tz);
   const desc = String(description || '').trim();
   if (!desc) throw new Error('Diary entry description is required.');
@@ -928,13 +819,19 @@ function addManualDiaryEntry({ description, category = 'manual', entry_date, ent
 }
 
 /* ===================== DASHBOARD & PRODUCTIVITY ===================== */
-function getDashboardData() {
-  syncOverdueStatuses();
-  const tz = getTimezone();
+async function getDashboardData() {
+  await syncOverdueStatuses();
+  const tz = await getTimezone();
   const now = formatInTimezone(new Date(), tz);
   const todayStr = now.date;
 
-  const allTasks = db.prepare('SELECT * FROM tasks').all();
+  const [allTasks, allReminders, allEvents, recentNotes] = await Promise.all([
+    store.listAll('tasks'),
+    store.listAll('reminders'),
+    store.listAll('schedule_events'),
+    listNotes({})
+  ]);
+
   const todayTasks = allTasks.filter(t => t.due_date === todayStr || (t.status === 'completed' && t.completed_at && formatInTimezone(t.completed_at, tz).date === todayStr));
   const pendingCount = allTasks.filter(t => t.status === 'pending' || t.status === 'in_progress').length;
   const completedCount = allTasks.filter(t => t.status === 'completed').length;
@@ -944,29 +841,22 @@ function getDashboardData() {
   const todayActiveTotal = todayTasks.filter(t => t.status !== 'cancelled').length;
   const dailyProductivity = todayActiveTotal > 0 ? Math.round((todayCompleted / todayActiveTotal) * 100) : 0;
 
-  const upcomingReminders = db.prepare(`
-    SELECT * FROM reminders
-    WHERE status IN ('upcoming','snoozed','overdue')
-    ORDER BY CASE status WHEN 'overdue' THEN 1 WHEN 'snoozed' THEN 2 ELSE 3 END ASC, remind_at ASC
-    LIMIT 8
-  `).all();
+  const activeReminders = allReminders.filter(r => ['upcoming', 'snoozed', 'overdue'].includes(r.status))
+    .sort((a, b) => String(a.remind_at).localeCompare(String(b.remind_at)));
 
-  const todaySchedule = db.prepare(`
-    SELECT * FROM schedule_events
-    WHERE start_date = ? AND status != 'cancelled'
-    ORDER BY start_time ASC
-  `).all(todayStr);
+  const todaySchedule = allEvents
+    .filter(e => e.start_date === todayStr && e.status !== 'cancelled')
+    .sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
 
-  const recentNotes = listNotes({}).slice(0, 6);
-
-  // 7-day real completion trend
   const trend = [];
   for (let i = 6; i >= 0; i--) {
     const d = addDaysToDateStr(todayStr, -i);
-    const completedOnDay = allTasks.filter(t => t.status === 'completed' && t.completed_at && formatInTimezone(t.completed_at, tz).date === d).length;
-    const dueOnDay = allTasks.filter(t => t.due_date === d && t.status !== 'cancelled').length;
-    const createdOnDay = allTasks.filter(t => formatInTimezone(t.created_at, tz).date === d).length;
-    trend.push({ date: d, completed: completedOnDay, due: dueOnDay, created: createdOnDay });
+    trend.push({
+      date: d,
+      completed: allTasks.filter(t => t.status === 'completed' && t.completed_at && formatInTimezone(t.completed_at, tz).date === d).length,
+      due: allTasks.filter(t => t.due_date === d && t.status !== 'cancelled').length,
+      created: allTasks.filter(t => formatInTimezone(t.created_at, tz).date === d).length
+    });
   }
 
   return {
@@ -980,28 +870,32 @@ function getDashboardData() {
       todayTasksCount: todayTasks.length,
       todayCompletedCount: todayCompleted,
       dailyProductivity,
-      upcomingRemindersCount: db.prepare("SELECT COUNT(*) as c FROM reminders WHERE status IN ('upcoming','snoozed','overdue')").get().c,
-      totalNotes: db.prepare('SELECT COUNT(*) as c FROM notes').get().c
+      upcomingRemindersCount: activeReminders.length,
+      totalNotes: recentNotes.length
     },
     todayTasks: todayTasks.sort((a, b) => (a.status === 'completed' ? 1 : 0) - (b.status === 'completed' ? 1 : 0) || (a.due_time || '99:99').localeCompare(b.due_time || '99:99')),
     overdueTasks,
-    upcomingReminders,
+    upcomingReminders: activeReminders.slice(0, 8),
     todaySchedule,
-    recentNotes,
+    recentNotes: recentNotes.slice(0, 6),
     trend
   };
 }
 
-function getProductivityStats() {
-  syncOverdueStatuses();
-  const tz = getTimezone();
+async function getProductivityStats() {
+  await syncOverdueStatuses();
+  const tz = await getTimezone();
   const todayStr = formatInTimezone(new Date(), tz).date;
   const weekAgo = addDaysToDateStr(todayStr, -6);
 
-  const tasks = db.prepare('SELECT * FROM tasks').all();
-  const diary = db.prepare('SELECT * FROM diary_entries WHERE entry_date >= ? ORDER BY timestamp DESC').all(weekAgo);
-  const reminders = db.prepare('SELECT * FROM reminders').all();
+  const [tasks, allDiary, reminders, allReports] = await Promise.all([
+    store.listAll('tasks'),
+    store.listAll('diary_entries'),
+    store.listAll('reminders'),
+    store.listAll('ai_reports')
+  ]);
 
+  const diary = allDiary.filter(e => e.entry_date >= weekAgo);
   const completed = tasks.filter(t => t.status === 'completed');
   const pending = tasks.filter(t => t.status === 'pending' || t.status === 'in_progress');
   const overdue = tasks.filter(t => t.status === 'overdue');
@@ -1028,13 +922,18 @@ function getProductivityStats() {
   const dailyTrend = [];
   for (let i = 13; i >= 0; i--) {
     const d = addDaysToDateStr(todayStr, -i);
-    const comp = completed.filter(t => t.completed_at && formatInTimezone(t.completed_at, tz).date === d).length;
-    const due = tasks.filter(t => t.due_date === d && t.status !== 'cancelled').length;
-    const diaryCount = diary.filter(e => e.entry_date === d).length;
-    dailyTrend.push({ date: d, completed: comp, due, activities: diaryCount });
+    dailyTrend.push({
+      date: d,
+      completed: completed.filter(t => t.completed_at && formatInTimezone(t.completed_at, tz).date === d).length,
+      due: tasks.filter(t => t.due_date === d && t.status !== 'cancelled').length,
+      activities: diary.filter(e => e.entry_date === d).length
+    });
   }
 
-  const savedReports = db.prepare("SELECT * FROM ai_reports WHERE report_type IN ('daily_productivity','weekly_productivity') ORDER BY created_at DESC LIMIT 10").all()
+  const savedReports = allReports
+    .filter(r => ['daily_productivity', 'weekly_productivity'].includes(r.report_type))
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, 10)
     .map(r => ({ ...r, content: safeParseJson(r.content_json, {}) }));
 
   return {
@@ -1058,18 +957,22 @@ function getProductivityStats() {
   };
 }
 
-/* ===================== SETTINGS & ENV ===================== */
-function getPublicSettings() {
-  const s = getSettings();
+/* ===================== SETTINGS & BACKUP ===================== */
+async function getPublicSettings() {
+  const s = await store.getSettings();
   const key = process.env.GEMINI_API_KEY || '';
+  const supa = store.getSupabaseEnv();
   return {
     ...s,
+    database_mode: store.isSupabaseMode() ? 'supabase' : 'sqlite',
+    supabase_configured: supa.configured,
+    supabase_url: supa.url || '',
     gemini_configured: Boolean(key && key.trim().length > 10),
     gemini_key_masked: key && key.trim().length > 6 ? `${key.slice(0, 4)}••••${key.slice(-4)}` : ''
   };
 }
 
-function updateSettings(updates = {}) {
+async function updateSettings(updates = {}) {
   const allowed = [
     'crm_name', 'user_name', 'timezone', 'language', 'theme',
     'notifications_enabled', 'sound_enabled', 'sound_tone',
@@ -1078,130 +981,72 @@ function updateSettings(updates = {}) {
   ];
   for (const key of allowed) {
     if (updates[key] !== undefined) {
-      setSetting(key, String(updates[key]));
+      await store.setSetting(key, String(updates[key]));
     }
   }
 
-  // Securely save GEMINI_API_KEY to server-side .env file (never stored in browser localStorage)
   if (typeof updates.gemini_api_key === 'string' && updates.gemini_api_key.trim()) {
     const newKey = updates.gemini_api_key.trim();
     process.env.GEMINI_API_KEY = newKey;
-    persistEnvVar('GEMINI_API_KEY', newKey);
+    if (!process.env.VERCEL) persistEnvVar('GEMINI_API_KEY', newKey);
   }
   if (typeof updates.gemini_model === 'string' && updates.gemini_model.trim()) {
     process.env.GEMINI_MODEL = updates.gemini_model.trim();
-    persistEnvVar('GEMINI_MODEL', updates.gemini_model.trim());
+    if (!process.env.VERCEL) persistEnvVar('GEMINI_MODEL', updates.gemini_model.trim());
   }
 
   return getPublicSettings();
 }
 
 function persistEnvVar(key, value) {
-  const envPath = path.resolve(process.cwd(), '.env');
-  let lines = [];
-  if (fs.existsSync(envPath)) {
-    lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
-  }
-  const cleanVal = String(value).replace(/[\r\n]/g, '');
-  let found = false;
-  lines = lines.map(line => {
-    if (line.startsWith(`${key}=`)) {
-      found = true;
-      return `${key}=${cleanVal}`;
-    }
-    return line;
-  });
-  if (!found) lines.push(`${key}=${cleanVal}`);
-  fs.writeFileSync(envPath, lines.filter((l, i, arr) => i < arr.length - 1 || l !== '').join('\n') + '\n', 'utf8');
+  try {
+    const envPath = path.resolve(process.cwd(), '.env');
+    let lines = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8').split(/\r?\n/) : [];
+    const cleanVal = String(value).replace(/[\r\n]/g, '');
+    let found = false;
+    lines = lines.map(line => {
+      if (line.startsWith(`${key}=`)) { found = true; return `${key}=${cleanVal}`; }
+      return line;
+    });
+    if (!found) lines.push(`${key}=${cleanVal}`);
+    fs.writeFileSync(envPath, lines.filter((l, i, arr) => i < arr.length - 1 || l !== '').join('\n') + '\n', 'utf8');
+  } catch {}
 }
 
-/* ===================== EXPORT & RESTORE ===================== */
-function exportAllData() {
-  return {
-    exportedAt: new Date().toISOString(),
-    version: 1,
-    settings: getSettings(),
-    tasks: db.prepare('SELECT * FROM tasks').all(),
-    reminders: db.prepare('SELECT * FROM reminders').all(),
-    notes: db.prepare('SELECT * FROM notes').all(),
-    schedule_events: db.prepare('SELECT * FROM schedule_events').all(),
-    diary_entries: db.prepare('SELECT * FROM diary_entries').all(),
-    ai_messages: db.prepare('SELECT * FROM ai_messages').all(),
-    ai_action_logs: db.prepare('SELECT * FROM ai_action_logs').all(),
-    ai_reports: db.prepare('SELECT * FROM ai_reports').all()
-  };
+async function exportAllData() {
+  const [settings, tasks, reminders, notes, schedule_events, diary_entries, ai_messages, ai_action_logs, ai_reports] = await Promise.all([
+    store.getSettings(),
+    store.listAll('tasks'),
+    store.listAll('reminders'),
+    store.listAll('notes'),
+    store.listAll('schedule_events'),
+    store.listAll('diary_entries'),
+    store.listAll('ai_messages'),
+    store.listAll('ai_action_logs'),
+    store.listAll('ai_reports')
+  ]);
+  return { exportedAt: new Date().toISOString(), version: 1, settings, tasks, reminders, notes, schedule_events, diary_entries, ai_messages, ai_action_logs, ai_reports };
 }
 
-function restoreBackupData(data) {
+async function restoreBackupData(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.tasks)) {
     throw new Error('Invalid backup file format.');
   }
-  runTransaction(() => {
-    db.exec(`
-      DELETE FROM reminders;
-      DELETE FROM schedule_events;
-      DELETE FROM tasks;
-      DELETE FROM notes;
-      DELETE FROM diary_entries;
-      DELETE FROM ai_messages;
-      DELETE FROM ai_action_logs;
-      DELETE FROM ai_reports;
-    `);
-
-    const insTask = db.prepare(`INSERT INTO tasks (id,title,description,due_date,due_time,due_at,priority,category,status,notes,snoozed_until,created_at,updated_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    for (const t of data.tasks || []) {
-      insTask.run(t.id, t.title, t.description || '', t.due_date || '', t.due_time || '', t.due_at || '', t.priority || 'medium', t.category || 'General', t.status || 'pending', t.notes || '', t.snoozed_until || '', t.created_at, t.updated_at || t.created_at, t.completed_at || '');
-    }
-
-    const insEvt = db.prepare(`INSERT INTO schedule_events (id,title,description,event_type,start_date,start_time,end_time,start_at,end_at,location,status,related_task_id,reminder_minutes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    for (const e of data.schedule_events || []) {
-      insEvt.run(e.id, e.title, e.description || '', e.event_type || 'appointment', e.start_date, e.start_time, e.end_time || '', e.start_at, e.end_at || '', e.location || '', e.status || 'scheduled', e.related_task_id || null, e.reminder_minutes ?? 15, e.created_at, e.updated_at || e.created_at);
-    }
-
-    const insRem = db.prepare(`INSERT INTO reminders (id,title,description,remind_at,date,time,recurrence,recurrence_interval,recurrence_days,status,snoozed_until,last_notified_at,sound_enabled,related_task_id,related_event_id,dedupe_key,created_at,updated_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    for (const r of data.reminders || []) {
-      insRem.run(r.id, r.title, r.description || '', r.remind_at, r.date, r.time, r.recurrence || 'none', r.recurrence_interval || 1, r.recurrence_days || '[]', r.status || 'upcoming', r.snoozed_until || '', r.last_notified_at || '', r.sound_enabled ?? 1, r.related_task_id || null, r.related_event_id || null, r.dedupe_key || null, r.created_at, r.updated_at || r.created_at, r.completed_at || '');
-    }
-
-    const insNote = db.prepare(`INSERT INTO notes (id,title,content,plain_text,category,tags,pinned,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
-    for (const n of data.notes || []) {
-      const tags = Array.isArray(n.tags) ? JSON.stringify(n.tags) : (n.tags || '[]');
-      insNote.run(n.id, n.title, n.content || '', n.plain_text || stripHtml(n.content || ''), n.category || 'General', tags, n.pinned ? 1 : 0, n.source || 'manual', n.created_at, n.updated_at || n.created_at);
-    }
-
-    const insDiary = db.prepare(`INSERT INTO diary_entries (id,description,entry_date,entry_time,timestamp,category,action_type,source,related_entity_type,related_entity_id,dedupe_key,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
-    for (const d of data.diary_entries || []) {
-      insDiary.run(d.id, d.description, d.entry_date, d.entry_time, d.timestamp, d.category || 'general', d.action_type || 'activity', d.source || 'auto', d.related_entity_type || '', d.related_entity_id || '', d.dedupe_key || null, d.created_at);
-    }
-
-    if (data.settings && typeof data.settings === 'object') {
-      for (const [k, v] of Object.entries(data.settings)) {
-        setSetting(k, String(v));
-      }
-    }
-  });
-  logDiary({
-    description: 'Restored CRM data from backup file',
-    category: 'general',
-    action_type: 'restored',
-    source: 'auto'
-  });
+  for (const t of ['reminders', 'schedule_events', 'tasks', 'notes', 'diary_entries', 'ai_messages', 'ai_action_logs', 'ai_reports']) {
+    await store.clearTable(t);
+  }
+  for (const t of data.tasks || []) await store.insertRow('tasks', t);
+  for (const e of data.schedule_events || []) await store.insertRow('schedule_events', e);
+  for (const r of data.reminders || []) await store.insertRow('reminders', r);
+  for (const n of data.notes || []) {
+    await store.insertRow('notes', { ...n, tags: Array.isArray(n.tags) ? JSON.stringify(n.tags) : (n.tags || '[]'), pinned: n.pinned ? 1 : 0 });
+  }
+  for (const d of data.diary_entries || []) await store.insertRow('diary_entries', d);
+  if (data.settings && typeof data.settings === 'object') {
+    for (const [k, v] of Object.entries(data.settings)) await store.setSetting(k, String(v));
+  }
+  await logDiary({ description: 'Restored CRM data from backup file', category: 'general', action_type: 'restored', source: 'auto' });
   return { restored: true };
-}
-
-/* ===================== HELPERS ===================== */
-function safeParseJson(str, fallback) {
-  try { return JSON.parse(str); } catch { return fallback; }
-}
-
-function normalizeTags(tags) {
-  if (Array.isArray(tags)) return [...new Set(tags.map(t => String(t).trim()).filter(Boolean))];
-  if (typeof tags === 'string') return [...new Set(tags.split(',').map(t => t.trim()).filter(Boolean))];
-  return [];
-}
-
-function capitalize(s = '') {
-  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 }
 
 module.exports = {
@@ -1222,6 +1067,7 @@ module.exports = {
   snoozeReminder,
   completeReminder,
   deleteReminder,
+  getDueRemindersToNotify,
   listNotes,
   getNoteById,
   createNote,

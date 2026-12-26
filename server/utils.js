@@ -1,24 +1,20 @@
 'use strict';
 
 const crypto = require('crypto');
-const { db, getSetting } = require('./db');
+const store = require('./store');
 
 function uid(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-function getTimezone() {
-  return getSetting('timezone', process.env.DEFAULT_TIMEZONE || 'Asia/Karachi');
+async function getTimezone() {
+  return store.getSetting('timezone', process.env.DEFAULT_TIMEZONE || 'Asia/Karachi');
 }
 
-/**
- * Format a Date into { date: 'YYYY-MM-DD', time: 'HH:MM', iso: '...' } in the configured IANA timezone.
- */
-function formatInTimezone(dateInput = new Date(), tz = getTimezone()) {
+function formatInTimezone(dateInput = new Date(), tz = 'Asia/Karachi') {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
   if (Number.isNaN(d.getTime())) {
-    const now = new Date();
-    return formatInTimezone(now, tz);
+    return formatInTimezone(new Date(), tz);
   }
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -48,16 +44,12 @@ function formatInTimezone(dateInput = new Date(), tz = getTimezone()) {
   }
 }
 
-/**
- * Convert a local YYYY-MM-DD and HH:MM in the given IANA timezone to a UTC ISO string.
- */
-function localToUtcIso(dateStr, timeStr = '09:00', tz = getTimezone()) {
+function localToUtcIso(dateStr, timeStr = '09:00', tz = 'Asia/Karachi') {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
   const safeTime = /^\d{2}:\d{2}$/.test(timeStr || '') ? timeStr : '09:00';
   const [y, m, d] = dateStr.split('-').map(Number);
   const [hh, mm] = safeTime.split(':').map(Number);
 
-  // Start with UTC guess and adjust by timezone offset at that instant
   const guessUtc = new Date(Date.UTC(y, m - 1, d, hh, mm, 0));
   try {
     const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -106,7 +98,6 @@ function stripHtml(html = '') {
 }
 
 function sanitizeNoteHtml(html = '') {
-  // Basic server-side sanitization removing dangerous tags/event handlers
   return String(html)
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
@@ -116,10 +107,7 @@ function sanitizeNoteHtml(html = '') {
     .replace(/javascript:/gi, '');
 }
 
-/**
- * Automatically log a real CRM activity to diary_entries with optional deduplication.
- */
-function logDiary({
+async function logDiary({
   description,
   category = 'general',
   action_type = 'activity',
@@ -130,50 +118,42 @@ function logDiary({
   timestamp = null
 }) {
   const now = timestamp ? new Date(timestamp) : new Date();
-  const tz = getTimezone();
+  const tz = await getTimezone();
   const { date, time, iso } = formatInTimezone(now, tz);
   const id = uid('dry');
   const createdAt = new Date().toISOString();
 
   if (dedupe_key) {
-    const existing = db.prepare('SELECT id FROM diary_entries WHERE dedupe_key = ?').get(dedupe_key);
+    const all = await store.listAll('diary_entries');
+    const existing = all.find(e => e.dedupe_key === dedupe_key);
     if (existing) return existing;
   }
 
   try {
-    db.prepare(`
-      INSERT INTO diary_entries (
-        id, description, entry_date, entry_time, timestamp,
-        category, action_type, source, related_entity_type, related_entity_id,
-        dedupe_key, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    return await store.insertRow('diary_entries', {
       id,
-      String(description).trim(),
-      date,
-      time,
-      iso,
+      description: String(description).trim(),
+      entry_date: date,
+      entry_time: time,
+      timestamp: iso,
       category,
       action_type,
       source,
-      related_entity_type || '',
-      related_entity_id || '',
-      dedupe_key || null,
-      createdAt
-    );
-    return db.prepare('SELECT * FROM diary_entries WHERE id = ?').get(id);
+      related_entity_type: related_entity_type || '',
+      related_entity_id: related_entity_id || '',
+      dedupe_key: dedupe_key || null,
+      created_at: createdAt
+    });
   } catch (err) {
-    if (String(err.message || '').includes('UNIQUE')) {
-      return db.prepare('SELECT * FROM diary_entries WHERE dedupe_key = ?').get(dedupe_key);
+    if (/unique|duplicate/i.test(String(err.message || ''))) {
+      const all = await store.listAll('diary_entries');
+      return all.find(e => e.dedupe_key === dedupe_key) || null;
     }
     throw err;
   }
 }
 
-/**
- * Compute next occurrence for a recurring reminder.
- */
-function computeNextReminderTime(reminder, tz = getTimezone()) {
+function computeNextReminderTime(reminder, tz = 'Asia/Karachi') {
   const baseDate = reminder.date || formatInTimezone(new Date(), tz).date;
   const time = reminder.time || '09:00';
   const interval = Math.max(1, Number(reminder.recurrence_interval) || 1);
