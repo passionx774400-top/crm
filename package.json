@@ -1,23 +1,15 @@
 {
-  "name": "personal-ai-crm",
-  "version": "1.0.0",
+  "name": "ma-social-crm",
+  "version": "2.0.0",
   "private": true,
-  "description": "Personal AI-Powered CRM & Productivity Management Application (built on MA Social CRM visual design)",
-  "main": "server/index.js",
+  "description": "MA Social CRM — Social Media & Personal Productivity CRM with Gemini AI Voice Assistant, Tasks, Reminders, Daily Learning & Supabase",
   "scripts": {
-    "start": "node server/index.js",
-    "dev": "node --watch server/index.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
   },
-  "engines": {
-    "node": ">=22.5.0"
-  },
+  "engines": { "node": ">=18" },
   "dependencies": {
-    "@google/genai": "^1.0.0",
-    "@supabase/supabase-js": "^2.121.0",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "helmet": "^8.1.0",
-    "zod": "^3.24.2"
+    "@google/genai": "^1.30.0",
+    "dotenv": "^16.4.7"
   }
 }
