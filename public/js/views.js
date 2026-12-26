@@ -859,7 +859,7 @@
               <label class="f">
                 <span>Gemini Model</span>
                 <select name="gemini_model">
-                  ${['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'].map(m => `<option value="${m}"${settings.gemini_model === m ? ' selected' : ''}>${m}</option>`).join('')}
+                  ${['gemini-3.5-flash-lite', 'gemini-2.5-pro'].map(m => `<option value="${m}"${(settings.gemini_model === m || (m === 'gemini-3.5-flash-lite' && (!settings.gemini_model || settings.gemini_model === 'gemini-2.5-flash' || settings.gemini_model === 'gemini-2.0-flash'))) ? ' selected' : ''}>${m}</option>`).join('')}
                 </select>
               </label>
               <div style="display:flex;gap:10px;flex-wrap:wrap">

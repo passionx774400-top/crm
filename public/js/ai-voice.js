@@ -6,6 +6,18 @@
   let recognition = null;
   let isRecording = false;
   let voiceCancelled = false;
+  let isSending = false;
+
+  function dedupeMessages(list) {
+    const seen = new Set();
+    const out = [];
+    for (const m of list || []) {
+      if (m && m.id && seen.has(m.id)) continue;
+      if (m && m.id) seen.add(m.id);
+      out.push(m);
+    }
+    return out;
+  }
 
   function speakText(text) {
     if (CRM.state.settings.voice_auto_speak === 'false') return;
@@ -52,7 +64,8 @@
   }
 
   async function renderAssistant(V, opts = {}) {
-    const { messages, actionLogs } = await api('/ai/history');
+    const { messages: rawMessages, actionLogs } = await api('/ai/history');
+    const messages = dedupeMessages(rawMessages);
     const configured = CRM.state.settings.gemini_configured;
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -136,7 +149,8 @@
 
     async function sendMessage(text, mode = 'text') {
       const clean = String(text || '').trim();
-      if (!clean) return;
+      if (!clean || isSending) return;
+      isSending = true;
       inputEl.value = '';
       sendBtn.disabled = true;
       const origBtn = sendBtn.innerHTML;
@@ -168,6 +182,7 @@
         msgsEl.appendChild(errBub);
         msgsEl.scrollTop = msgsEl.scrollHeight;
       } finally {
+        isSending = false;
         sendBtn.disabled = false;
         sendBtn.innerHTML = origBtn;
       }
@@ -252,8 +267,10 @@
         isRecording = false;
         micBtn.classList.remove('rec');
         voiceBar.hidden = true;
-        if (!voiceCancelled && capturedTranscript) {
-          sendMessage(capturedTranscript, 'voice');
+        const toSend = capturedTranscript;
+        capturedTranscript = '';
+        if (!voiceCancelled && toSend) {
+          sendMessage(toSend, 'voice');
         }
       };
 

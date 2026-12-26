@@ -23,6 +23,7 @@ async function getPublicAuthConfig() {
     supabaseConfigured: Boolean(env.configured && env.hasPublishableKey),
     supabaseUrl: env.configured ? env.url : '',
     supabaseAnonKey: env.hasPublishableKey ? env.publishableKey : '',
+    isVercel: Boolean(process.env.VERCEL),
     branding
   };
 }
@@ -41,8 +42,11 @@ function extractToken(req) {
 async function requireAuth(req, res, next) {
   const env = store.getSupabaseEnv();
   if (!env.configured || !env.hasPublishableKey) {
+    if (process.env.VERCEL) {
+      return res.status(401).json({ error: 'Supabase Authentication is not configured on the server.' });
+    }
     // Local SQLite development mode without Supabase configured
-    req.user = { id: 'local-user', email: 'local@crm.local', name: 'Local User', mode: 'local' };
+    req.user = { id: 'local-user', email: 'local@crm.local', name: 'Local User', isAdmin: true, mode: 'local' };
     return next();
   }
 

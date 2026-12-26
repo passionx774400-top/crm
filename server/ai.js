@@ -5,12 +5,16 @@ const store = require('./store');
 const svc = require('./services');
 const { uid, getTimezone, formatInTimezone, addDaysToDateStr, logDiary } = require('./utils');
 
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+const DEPRECATED_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']);
+
 function getApiKey() {
   return store.cleanEnv(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 }
 
 async function getModelName() {
-  return (await store.getSetting('gemini_model', process.env.GEMINI_MODEL || 'gemini-2.5-flash')) || 'gemini-2.5-flash';
+  const configured = (await store.getSetting('gemini_model', process.env.GEMINI_MODEL || DEFAULT_MODEL)) || DEFAULT_MODEL;
+  return DEPRECATED_MODELS.has(configured) ? DEFAULT_MODEL : configured;
 }
 
 function getClient() {
@@ -19,6 +23,21 @@ function getClient() {
     throw new Error('GEMINI_API_KEY is not configured. Please add your Gemini API key in Settings or Vercel Environment Variables.');
   }
   return new GoogleGenAI({ apiKey });
+}
+
+function formatGeminiError(err) {
+  const msg = String(err?.message || err || 'Gemini API request failed.');
+  const status = err?.status || err?.statusCode;
+  if (status === 401 || status === 403 || /API_KEY_INVALID|API key not valid/i.test(msg)) {
+    return new Error('Invalid Gemini API key. Please check GEMINI_API_KEY in Vercel Environment Variables or Settings.');
+  }
+  if (status === 404 || /NOT_FOUND|is not found|no longer available/i.test(msg)) {
+    return new Error(`Gemini model not found (${msg}). Please select ${DEFAULT_MODEL} in Settings.`);
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) {
+    return new Error('Gemini API rate limit or quota reached. Please wait a moment and try again.');
+  }
+  return new Error(msg);
 }
 
 function safeJson(str, fallback) {
@@ -581,40 +600,53 @@ async function handleChat({ message, sessionId = 'default', inputMode = 'text' }
   const model = await getModelName();
 
   const recent = (await getChatHistory(sessionId, 14));
-  const contents = recent.map(r => ({ role: r.role === 'assistant' ? 'model' : 'user', parts: [{ text: r.content }] }));
+  // Ensure alternating user/model turns (if a previous turn errored and left consecutive user messages)
+  const contents = [];
+  for (const r of recent) {
+    const role = r.role === 'assistant' ? 'model' : 'user';
+    if (contents.length && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts[0].text += '\n' + r.content;
+    } else {
+      contents.push({ role, parts: [{ text: r.content }] });
+    }
+  }
   const sysInstr = await buildSystemInstruction();
 
   const executedTools = [];
   let pendingConfirmation = null;
   let finalText = '';
 
-  for (let turn = 0; turn < 6; turn++) {
-    const response = await ai.models.generateContent({
-      model,
-      contents,
-      config: { systemInstruction: sysInstr, tools: CRM_TOOLS, temperature: 0.3 }
-    });
+  try {
+    for (let turn = 0; turn < 6; turn++) {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: { systemInstruction: sysInstr, tools: CRM_TOOLS, temperature: 0.3 }
+      });
 
-    const fcalls = response.functionCalls;
-    if (fcalls && fcalls.length > 0) {
-      const modelParts = response.candidates?.[0]?.content?.parts || fcalls.map(fc => ({ functionCall: fc }));
-      contents.push({ role: 'model', parts: modelParts });
+      const fcalls = response.functionCalls;
+      if (fcalls && fcalls.length > 0) {
+        const modelParts = response.candidates?.[0]?.content?.parts || fcalls.map(fc => ({ functionCall: fc }));
+        contents.push({ role: 'model', parts: modelParts });
 
-      const responseParts = [];
-      for (const fc of fcalls) {
-        const result = await executeToolCall(fc.name, fc.args || {}, inputMode);
-        executedTools.push({ name: fc.name, args: fc.args || {}, ok: result.ok, requiresConfirmation: Boolean(result.requiresConfirmation) });
-        if (result.requiresConfirmation) {
-          pendingConfirmation = { actionLogId: result.actionLogId, ...result.confirmation };
+        const responseParts = [];
+        for (const fc of fcalls) {
+          const result = await executeToolCall(fc.name, fc.args || {}, inputMode);
+          executedTools.push({ name: fc.name, args: fc.args || {}, ok: result.ok, requiresConfirmation: Boolean(result.requiresConfirmation) });
+          if (result.requiresConfirmation) {
+            pendingConfirmation = { actionLogId: result.actionLogId, ...result.confirmation };
+          }
+          responseParts.push({ functionResponse: { name: fc.name, response: { result } } });
         }
-        responseParts.push({ functionResponse: { name: fc.name, response: { result } } });
+        contents.push({ role: 'user', parts: responseParts });
+        continue;
       }
-      contents.push({ role: 'user', parts: responseParts });
-      continue;
-    }
 
-    finalText = (response.text || '').trim();
-    break;
+      finalText = (response.text || '').trim();
+      break;
+    }
+  } catch (err) {
+    throw formatGeminiError(err);
   }
 
   if (!finalText) {
@@ -634,8 +666,12 @@ async function testGeminiConnection() {
   const start = Date.now();
   const ai = getClient();
   const model = await getModelName();
-  const response = await ai.models.generateContent({ model, contents: 'Reply with OK in two words or less.' });
-  return { ok: true, model, latencyMs: Date.now() - start, reply: (response.text || 'OK').trim() };
+  try {
+    const response = await ai.models.generateContent({ model, contents: 'Reply with OK in two words or less.' });
+    return { ok: true, model, latencyMs: Date.now() - start, reply: (response.text || 'OK').trim() };
+  } catch (err) {
+    throw formatGeminiError(err);
+  }
 }
 
 async function generateDiaryAiSummary(period = 'daily', targetDate = null) {

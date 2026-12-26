@@ -177,7 +177,7 @@ function initSchema() {
     voice_auto_speak: 'true',
     voice_lang: 'en-US',
     voice_rate: '1.0',
-    gemini_model: process.env.GEMINI_MODEL || 'gemini-2.5-flash'
+    gemini_model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
   };
 
   const now = new Date().toISOString();

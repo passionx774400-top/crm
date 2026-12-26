@@ -68,7 +68,9 @@
     const av = s.admin_avatar || initialsImg(userName, pc);
     $$('.aAv').forEach(el => (el.src = av));
     if ($('#tzLabel')) $('#tzLabel').textContent = s.timezone || 'Asia/Karachi';
-    if ($('#logoutDdBtn')) $('#logoutDdBtn').hidden = !(CRM.auth && CRM.auth.configured);
+    const showOut = Boolean(CRM.auth && CRM.auth.configured);
+    if ($('#logoutDdBtn')) $('#logoutDdBtn').hidden = !showOut;
+    if ($('#logoutSideBtn')) $('#logoutSideBtn').hidden = !showOut;
   }
 
   function renderNav(route) {
@@ -274,8 +276,18 @@
   });
 
   window.addEventListener('hashchange', () => {
+    if (CRM.auth && CRM.auth.configured && !CRM.auth.accessToken) {
+      clearSessionAndShowAuth();
+      return;
+    }
     render();
     window.scrollTo(0, 0);
+  });
+
+  window.addEventListener('popstate', () => {
+    if (CRM.auth && CRM.auth.configured && !CRM.auth.accessToken) {
+      clearSessionAndShowAuth();
+    }
   });
 
   // Live clock on Dashboard
@@ -331,6 +343,7 @@
     stopRealtime();
     CRM.auth.accessToken = '';
     CRM.auth.user = null;
+    if ($('#view')) $('#view').innerHTML = '';
     showAuthView(msg);
   }
 
@@ -340,6 +353,9 @@
     const av = $('#authView');
     if (!av) return;
     av.hidden = false;
+    if (location.pathname !== '/login' || location.hash) {
+      history.replaceState(null, '', '/login');
+    }
 
     let mode = 'login'; // 'login' | 'signup'
     const brand = CRM.state.settings || {};
@@ -354,16 +370,16 @@
             <button type="button" class="${mode === 'signup' ? 'on' : ''}" id="tabSignup">Sign Up</button>
           </div>
           ${mode === 'signup' ? `<label class="f"><span>Full Name</span><input name="name" type="text" autocomplete="name" placeholder="e.g. Muhammad Anas" required></label>` : ''}
-          <label class="f"><span>Email</span><input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required></label>
+          <label class="f"><span>Email Address</span><input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required></label>
           <label class="f"><span>Password</span>
             <div class="pw-wrap">
               <input name="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" minlength="6" placeholder="••••••••" required>
-              <button type="button" class="ib" id="togglePwBtn" aria-label="Show password">👁</button>
+              <button type="button" class="ib" id="togglePwBtn" aria-label="Show or hide password">${I('eye')}</button>
             </div>
           </label>
           <p class="err" id="authErr" role="alert">${esc(initialErr)}</p>
           <button class="btn pri" type="submit" id="authSubmitBtn" style="width:100%;min-height:46px;margin-top:6px">
-            ${mode === 'login' ? 'Sign In' : 'Create Account'}
+            ${mode === 'login' ? 'Login' : 'Create Account'}
           </button>
           ${mode === 'login' ? `<p class="hint" style="text-align:center;margin-top:14px"><button type="button" class="lnk" id="forgotPwBtn">Forgot password?</button></p>` : ''}
         </form>
@@ -453,7 +469,10 @@
     startReminderPolling();
     $('#bootsplash')?.remove();
     $('#appShell').hidden = false;
-    if (!location.hash || location.hash === '#login') history.replaceState(null, '', '#dashboard');
+    const targetHash = (!location.hash || location.hash === '#login') ? '#dashboard' : location.hash;
+    if (location.pathname === '/login' || location.hash !== targetHash) {
+      history.replaceState(null, '', '/' + targetHash);
+    }
     await render();
   }
 
@@ -504,6 +523,11 @@
         applyThemeAndBrand();
       }
       CRM.auth.configured = Boolean(cfg && cfg.supabaseConfigured && cfg.supabaseUrl && cfg.supabaseAnonKey);
+
+      if (!CRM.auth.configured && cfg && cfg.isVercel) {
+        showAuthView('Supabase Authentication is not configured on Vercel. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY in Vercel Environment Variables.');
+        return;
+      }
 
       if (CRM.auth.configured) {
         if (!window.supabase || typeof window.supabase.createClient !== 'function') {

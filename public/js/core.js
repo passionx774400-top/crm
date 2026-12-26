@@ -32,7 +32,9 @@ const IP = {
   dl: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   ul: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
   alert: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
-  snooze: '<path d="M4 6h7l-7 8h7M14 10h6l-6 8h6"/>'
+  snooze: '<path d="M4 6h7l-7 8h7M14 10h6l-6 8h6"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  out: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>'
 };
 const I = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IP[n] || ''}</svg>`;
 

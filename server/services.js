@@ -961,6 +961,9 @@ async function getProductivityStats() {
 /* ===================== SETTINGS & BACKUP ===================== */
 async function getPublicSettings() {
   const s = await store.getSettings();
+  if (!s.gemini_model || ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'].includes(s.gemini_model)) {
+    s.gemini_model = 'gemini-3.5-flash-lite';
+  }
   const key = store.cleanEnv(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
   const supa = store.getSupabaseEnv();
   const mail = emailSvc.getEmailStatus();
