@@ -6,6 +6,7 @@ const svc = require('./services');
 const { uid, getTimezone, formatInTimezone, addDaysToDateStr, logDiary } = require('./utils');
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-pro', 'gemini-2.0-flash'];
 const DEPRECATED_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']);
 
 function getApiKey() {
@@ -15,6 +16,22 @@ function getApiKey() {
 async function getModelName() {
   const configured = (await store.getSetting('gemini_model', process.env.GEMINI_MODEL || DEFAULT_MODEL)) || DEFAULT_MODEL;
   return DEPRECATED_MODELS.has(configured) ? DEFAULT_MODEL : configured;
+}
+
+async function generateWithFallback(ai, primaryModel, params) {
+  const candidates = [primaryModel, ...FALLBACK_MODELS.filter(m => m !== primaryModel)];
+  let lastErr = null;
+  for (const m of candidates) {
+    try {
+      const response = await ai.models.generateContent({ ...params, model: m });
+      return { response, modelUsed: m };
+    } catch (err) {
+      lastErr = err;
+      const is404 = err?.status === 404 || err?.statusCode === 404 || /NOT_FOUND|no longer available|not found/i.test(err?.message || '');
+      if (!is404) throw err;
+    }
+  }
+  throw lastErr;
 }
 
 function getClient() {
@@ -618,8 +635,7 @@ async function handleChat({ message, sessionId = 'default', inputMode = 'text' }
 
   try {
     for (let turn = 0; turn < 6; turn++) {
-      const response = await ai.models.generateContent({
-        model,
+      const { response } = await generateWithFallback(ai, model, {
         contents,
         config: { systemInstruction: sysInstr, tools: CRM_TOOLS, temperature: 0.3 }
       });
@@ -667,8 +683,8 @@ async function testGeminiConnection() {
   const ai = getClient();
   const model = await getModelName();
   try {
-    const response = await ai.models.generateContent({ model, contents: 'Reply with OK in two words or less.' });
-    return { ok: true, model, latencyMs: Date.now() - start, reply: (response.text || 'OK').trim() };
+    const { response, modelUsed } = await generateWithFallback(ai, model, { contents: 'Reply with OK in two words or less.' });
+    return { ok: true, model: modelUsed, latencyMs: Date.now() - start, reply: (response.text || 'OK').trim() };
   } catch (err) {
     throw formatGeminiError(err);
   }

@@ -112,7 +112,22 @@
       }
     } catch (ex) {
       console.error(ex);
-      V.innerHTML = `<div class="card empty"><b>Could not load this view</b>${esc(ex.message)}</div>`;
+      const isSchemaErr = /PGRST205|schema cache|Could not find the table/i.test(ex.message || '');
+      if (isSchemaErr) {
+        V.innerHTML = `<div class="card cb" style="max-width:680px;margin:24px auto;border-color:var(--warn)">
+          <h2 style="margin-bottom:8px">Database Setup Required</h2>
+          <p style="color:var(--ink2);margin:0 0 12px">Your Supabase database tables (<code>pcrm_*</code>) are missing or the schema cache needs a refresh.</p>
+          <p class="hint" style="margin-bottom:14px">${esc(ex.message)}</p>
+          <div class="box" style="margin-bottom:14px">
+            Open <b>Supabase → SQL Editor → New query</b>, paste and run <code>supabase/personal_crm_schema.sql</code>, then click Retry Connection below.
+          </div>
+          <button class="btn pri" id="retryConnBtn">${I('check')} Retry Connection</button>
+        </div>`;
+        const rb = $('#retryConnBtn', V);
+        if (rb) rb.onclick = () => refresh();
+      } else {
+        V.innerHTML = `<div class="card empty"><b>Could not load this view</b>${esc(ex.message)}</div>`;
+      }
     }
   }
 

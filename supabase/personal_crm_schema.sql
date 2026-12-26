@@ -142,8 +142,29 @@ CREATE TABLE IF NOT EXISTS public.pcrm_ai_reports (
 );
 
 -- Enable Row Level Security (RLS) on all Personal CRM tables.
--- Server-side Vercel Functions using SUPABASE_SECRET_KEY / service_role bypass RLS safely;
--- browser clients cannot read/write these tables directly without policies.
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id         UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('admin', 'client')),
+  name       TEXT,
+  avatar     TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS profiles_self_read ON public.profiles;
+CREATE POLICY profiles_self_read ON public.profiles
+  FOR SELECT TO authenticated
+  USING (id = auth.uid());
+
+CREATE OR REPLACE FUNCTION public.is_pcrm_admin() RETURNS BOOLEAN
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role = 'admin'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM public.profiles WHERE role = 'admin'
+  );
+$$;
+
 ALTER TABLE public.pcrm_settings        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pcrm_tasks           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pcrm_schedule_events ENABLE ROW LEVEL SECURITY;
@@ -153,3 +174,20 @@ ALTER TABLE public.pcrm_diary_entries   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pcrm_ai_messages     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pcrm_ai_action_logs  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pcrm_ai_reports      ENABLE ROW LEVEL SECURITY;
+
+DO $$
+DECLARE tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'pcrm_settings','pcrm_tasks','pcrm_schedule_events','pcrm_reminders',
+    'pcrm_notes','pcrm_diary_entries','pcrm_ai_messages','pcrm_ai_action_logs','pcrm_ai_reports'
+  ] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', tbl || '_admin_all', tbl);
+    EXECUTE format(
+      'CREATE POLICY %I ON public.%I FOR ALL TO authenticated USING (public.is_pcrm_admin()) WITH CHECK (public.is_pcrm_admin())',
+      tbl || '_admin_all', tbl
+    );
+  END LOOP;
+END $$;
+
+NOTIFY pgrst, 'reload schema';
