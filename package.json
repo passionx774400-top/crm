@@ -6,7 +6,8 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "dev": "node --watch server/index.js"
+    "dev": "node --watch server/index.js",
+    "build": "node -c server/index.js && node -c server/app.js && node -c server/auth.js && node -c server/store.js && node -c server/services.js && node -c server/routes.js && node -c server/ai.js && node -c server/email.js && node -c api/index.js"
   },
   "engines": {
     "node": ">=20"

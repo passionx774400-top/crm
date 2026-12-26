@@ -234,10 +234,19 @@ async function clearTable(table) {
 
 /* ===================== SETTINGS HELPERS ===================== */
 async function getSettings() {
-  const rows = await listAll('settings');
-  const merged = { ...DEFAULT_SETTINGS };
-  for (const r of rows) merged[r.key] = r.value;
-  return merged;
+  try {
+    const rows = await listAll('settings');
+    const merged = { ...DEFAULT_SETTINGS };
+    for (const r of rows) merged[r.key] = r.value;
+    if (isSupabaseMode() && rows.length === 0) {
+      // Seed default crm_name row on first admin login if pcrm_settings is empty
+      upsertRow('settings', { key: 'crm_name', value: DEFAULT_SETTINGS.crm_name, updated_at: new Date().toISOString() }, 'key').catch(() => {});
+    }
+    return merged;
+  } catch (err) {
+    console.error('[store.getSettings] Supabase/DB error:', err.message);
+    return { ...DEFAULT_SETTINGS, _settingsWarning: err.message };
+  }
 }
 
 async function getSetting(key, fallback = '') {
@@ -312,10 +321,12 @@ async function checkHealth() {
 }
 
 function formatSupaErr(error, tableName) {
-  if (error.code === 'PGRST205' || error.code === '42P01' || /schema cache|does not exist/i.test(error.message || '')) {
-    return `Supabase table "${tableName}" not found. Run supabase/personal_crm_schema.sql in Supabase SQL Editor (safe & non-destructive).`;
+  const code = error.code || 'SUPABASE_ERR';
+  const msg = error.message || 'Supabase database error.';
+  if (code === 'PGRST205' || code === '42P01' || /schema cache|does not exist/i.test(msg)) {
+    return `[${code}] Supabase table "${tableName}": ${msg}. (Verify supabase/personal_crm_schema.sql was run on this project and reload schema cache.)`;
   }
-  return error.message || 'Supabase database error.';
+  return `[${code}] ${msg}`;
 }
 
 module.exports = {
