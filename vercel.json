@@ -2,6 +2,8 @@
   "version": 2,
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/login", "destination": "/public/index.html" },
+    { "source": "/((?!api/|css/|js/|icons/|.*\\..*).*)", "destination": "/public/index.html" },
     { "source": "/((?!api/).*)", "destination": "/public/$1" }
   ],
   "headers": [

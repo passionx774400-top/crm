@@ -59,6 +59,9 @@ async function api(path, opts = {}) {
     if (res.status === 401 && !opts.skipAuthRedirect && CRM.onUnauthorized) {
       CRM.onUnauthorized(data.error);
     }
+    if (res.status === 403 && !opts.skipAuthRedirect && CRM.onForbidden) {
+      CRM.onForbidden(data.error);
+    }
     if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
     return data;
   } catch (err) {

@@ -39,8 +39,9 @@ router.get('/health', async (req, res) => {
   }
 });
 
-/* All routes below require a valid Supabase session when Supabase is configured */
+/* All routes below require a valid Supabase session AND administrator authorization */
 router.use(auth.requireAuth);
+router.use(auth.requireAdmin);
 
 router.get('/auth/me', (req, res) => {
   res.json({ user: req.user });

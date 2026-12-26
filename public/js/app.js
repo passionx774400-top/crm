@@ -251,6 +251,25 @@
   };
 
   /* ===================== EVENTS ===================== */
+  function openDrawer() {
+    const d = $('#sideDrawer'), bd = $('#drawerBackdrop'), mb = $('#menuBtn');
+    if (d) d.classList.add('open');
+    if (bd) bd.hidden = false;
+    if (mb) mb.setAttribute('aria-expanded', 'true');
+  }
+  function closeDrawer() {
+    const d = $('#sideDrawer'), bd = $('#drawerBackdrop'), mb = $('#menuBtn');
+    if (d) d.classList.remove('open');
+    if (bd) bd.hidden = true;
+    if (mb) mb.setAttribute('aria-expanded', 'false');
+  }
+
+  if ($('#menuBtn')) $('#menuBtn').onclick = () => ($('#sideDrawer')?.classList.contains('open') ? closeDrawer() : openDrawer());
+  if ($('#drawerCloseBtn')) $('#drawerCloseBtn').onclick = closeDrawer;
+  if ($('#drawerBackdrop')) $('#drawerBackdrop').onclick = closeDrawer;
+  if ($('#snav')) $('#snav').addEventListener('click', e => { if (e.target.closest('a')) closeDrawer(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+
   const closeDD = () => {
     $('#dd').classList.remove('open');
     $('#pbtn').setAttribute('aria-expanded', 'false');
@@ -357,105 +376,87 @@
       history.replaceState(null, '', '/login');
     }
 
-    let mode = 'login'; // 'login' | 'signup'
     const brand = CRM.state.settings || {};
-    const draw = () => {
-      av.innerHTML = `<div class="login-wrap">
-        <form class="lcard fade" id="authForm" novalidate>
-          <img class="llogo" src="${esc(brand.crm_logo || '/icons/icon-192.png')}" alt="">
-          <h1>${esc(brand.crm_name || 'MA Personal CRM')}</h1>
-          <p>${mode === 'login' ? 'Sign in to access your workspace' : 'Create your personal CRM account'}</p>
-          <div class="seg" role="tablist">
-            <button type="button" class="${mode === 'login' ? 'on' : ''}" id="tabLogin">Sign In</button>
-            <button type="button" class="${mode === 'signup' ? 'on' : ''}" id="tabSignup">Sign Up</button>
+    av.innerHTML = `<div class="login-wrap">
+      <form class="lcard fade" id="authForm" novalidate>
+        <img class="llogo" src="${esc(brand.crm_logo || '/icons/icon-192.png')}" alt="">
+        <h1>${esc(brand.crm_name || 'MA Personal CRM')}</h1>
+        <p>Administrator Sign In</p>
+        <label class="f"><span>Email Address</span><input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="admin@example.com" required></label>
+        <label class="f"><span>Password</span>
+          <div class="pw-wrap">
+            <input name="password" type="password" autocomplete="current-password" minlength="6" placeholder="••••••••" required>
+            <button type="button" class="ib" id="togglePwBtn" aria-label="Show or hide password">${I('eye')}</button>
           </div>
-          ${mode === 'signup' ? `<label class="f"><span>Full Name</span><input name="name" type="text" autocomplete="name" placeholder="e.g. Muhammad Anas" required></label>` : ''}
-          <label class="f"><span>Email Address</span><input name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required></label>
-          <label class="f"><span>Password</span>
-            <div class="pw-wrap">
-              <input name="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" minlength="6" placeholder="••••••••" required>
-              <button type="button" class="ib" id="togglePwBtn" aria-label="Show or hide password">${I('eye')}</button>
-            </div>
-          </label>
-          <p class="err" id="authErr" role="alert">${esc(initialErr)}</p>
-          <button class="btn pri" type="submit" id="authSubmitBtn" style="width:100%;min-height:46px;margin-top:6px">
-            ${mode === 'login' ? 'Login' : 'Create Account'}
-          </button>
-          ${mode === 'login' ? `<p class="hint" style="text-align:center;margin-top:14px"><button type="button" class="lnk" id="forgotPwBtn">Forgot password?</button></p>` : ''}
-        </form>
-      </div>`;
+        </label>
+        <p class="err" id="authErr" role="alert">${esc(initialErr)}</p>
+        <button class="btn pri" type="submit" id="authSubmitBtn" style="width:100%;min-height:46px;margin-top:6px">
+          Sign In
+        </button>
+        ${CRM.auth.configured ? `<p class="hint" style="text-align:center;margin-top:14px"><button type="button" class="lnk" id="forgotPwBtn">Forgot Password?</button></p>` : ''}
+      </form>
+    </div>`;
 
-      initialErr = '';
-      $('#tabLogin', av).onclick = () => { mode = 'login'; draw(); };
-      $('#tabSignup', av).onclick = () => { mode = 'signup'; draw(); };
-      const F = $('#authForm', av);
-      $('#togglePwBtn', F).onclick = () => { F.password.type = F.password.type === 'password' ? 'text' : 'password'; };
+    const F = $('#authForm', av);
+    $('#togglePwBtn', F).onclick = () => {
+      F.password.type = F.password.type === 'password' ? 'text' : 'password';
+    };
 
-      if ($('#forgotPwBtn', F)) {
-        $('#forgotPwBtn', F).onclick = async () => {
-          const email = F.email.value.trim();
-          const errEl = $('#authErr', F);
-          errEl.textContent = '';
-          if (!email) { errEl.textContent = 'Enter your email address above first.'; return; }
-          try {
-            const { error } = await CRM.auth.supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
-            if (error) throw error;
-            toast('Password reset email sent (check your inbox).', 'ok');
-          } catch (ex) {
-            errEl.textContent = ex.message || 'Could not send reset email.';
-          }
-        };
-      }
-
-      F.onsubmit = async e => {
-        e.preventDefault();
-        const errEl = $('#authErr', F);
-        const btn = $('#authSubmitBtn', F);
-        errEl.textContent = '';
+    if ($('#forgotPwBtn', F)) {
+      $('#forgotPwBtn', F).onclick = async () => {
         const email = F.email.value.trim();
-        const password = F.password.value;
-        const name = F.name ? F.name.value.trim() : '';
-
-        if (!email || !password) { errEl.textContent = 'Email and password are required.'; return; }
-        if (mode === 'signup' && password.length < 6) { errEl.textContent = 'Password must be at least 6 characters.'; return; }
-
-        btn.disabled = true;
-        btn.textContent = mode === 'login' ? 'Signing in…' : 'Creating account…';
+        const errEl = $('#authErr', F);
+        errEl.textContent = '';
+        if (!email) { errEl.textContent = 'Enter your administrator email address above first.'; return; }
         try {
-          if (mode === 'login') {
-            const { data, error } = await CRM.auth.supabase.auth.signInWithPassword({ email, password });
-            if (error) throw error;
-            setAuthUserFromSession(data.session);
-            await enterDashboard();
-          } else {
-            const { data, error } = await CRM.auth.supabase.auth.signUp({
-              email,
-              password,
-              options: { data: { full_name: name || email.split('@')[0] } }
-            });
-            if (error) throw error;
-            if (data.session) {
-              setAuthUserFromSession(data.session);
-              toast('Account created and signed in!', 'ok');
-              await enterDashboard();
-            } else {
-              toast('Account created! Please check your email to confirm, then sign in.', 'ok');
-              mode = 'login';
-              draw();
-            }
-          }
+          const { error } = await CRM.auth.supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+          if (error) throw error;
+          toast('Password reset link sent to your email.', 'ok');
         } catch (ex) {
-          errEl.textContent = ex.message || 'Authentication failed.';
-          btn.disabled = false;
-          btn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
+          errEl.textContent = ex.message || 'Could not send reset email.';
         }
       };
+    }
+
+    F.onsubmit = async e => {
+      e.preventDefault();
+      if (!CRM.auth.configured || !CRM.auth.supabase) {
+        $('#authErr', F).textContent = 'Supabase Authentication is not configured.';
+        return;
+      }
+      const errEl = $('#authErr', F);
+      const btn = $('#authSubmitBtn', F);
+      errEl.textContent = '';
+      const email = F.email.value.trim();
+      const password = F.password.value;
+
+      if (!email || !password) { errEl.textContent = 'Email address and password are required.'; return; }
+
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin"></span> Signing in…';
+      try {
+        const { data, error } = await CRM.auth.supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        if (!setAuthUserFromSession(data.session)) {
+          throw new Error('Could not establish an active session. Please try again.');
+        }
+        await enterDashboard();
+      } catch (ex) {
+        if ($('#authView')) $('#authView').hidden = false;
+        errEl.textContent = /invalid login/i.test(ex.message || '') ? 'Invalid email address or password.' : (ex.message || 'Authentication failed.');
+        btn.disabled = false;
+        btn.textContent = 'Sign In';
+      }
     };
-    draw();
   }
 
   async function enterDashboard() {
-    $('#authView').hidden = true;
+    // Keep #authView / #bootsplash visible until auth + settings succeed so the screen never goes blank white
+    const me = await api('/auth/me', { skipAuthRedirect: true });
+    if (me && me.user && me.user.isAdmin === false) {
+      await CRM.onForbidden('Access denied: administrator privileges are required.');
+      return;
+    }
     const { settings } = await api('/settings');
     CRM.state.settings = settings;
     applyThemeAndBrand();
@@ -467,12 +468,13 @@
     }
     CRM.connectReminderStream();
     startReminderPolling();
-    $('#bootsplash')?.remove();
-    $('#appShell').hidden = false;
     const targetHash = (!location.hash || location.hash === '#login') ? '#dashboard' : location.hash;
     if (location.pathname === '/login' || location.hash !== targetHash) {
       history.replaceState(null, '', '/' + targetHash);
     }
+    $('#bootsplash')?.remove();
+    if ($('#authView')) $('#authView').hidden = true;
+    $('#appShell').hidden = false;
     await render();
   }
 
@@ -480,6 +482,13 @@
     if (CRM.auth && CRM.auth.configured) {
       clearSessionAndShowAuth(msg || 'Please sign in to continue.');
     }
+  };
+
+  CRM.onForbidden = async msg => {
+    if (CRM.auth && CRM.auth.supabase) {
+      try { await CRM.auth.supabase.auth.signOut(); } catch {}
+    }
+    clearSessionAndShowAuth(msg || 'Access denied: administrator privileges are required.');
   };
 
   function openResetPasswordModal() {
@@ -559,7 +568,15 @@
         if (recoveryPending) setTimeout(() => openResetPasswordModal(), 300);
       }
 
-      await enterDashboard();
+      try {
+        await enterDashboard();
+      } catch (dashErr) {
+        if (CRM.auth.configured) {
+          showAuthView(dashErr.message || 'Please sign in to continue.');
+          return;
+        }
+        throw dashErr;
+      }
     } catch (ex) {
       const sp = $('#bootsplash');
       if (sp) {

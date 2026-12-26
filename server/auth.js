@@ -39,6 +39,43 @@ function extractToken(req) {
   return '';
 }
 
+async function checkAdminAuthorization(user) {
+  const email = (user.email || '').toLowerCase();
+  const allowList = store.cleanEnv(process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL)
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (allowList.length > 0) {
+    return allowList.includes(email);
+  }
+
+  const appRole = user.app_metadata && user.app_metadata.role;
+  if (appRole && appRole !== 'admin') {
+    return false;
+  }
+
+  // If SUPABASE_SECRET_KEY is configured and a `profiles` table exists, verify role='admin'
+  const env = store.getSupabaseEnv();
+  if (env.hasSecretKey) {
+    try {
+      const sb = store.getSupabaseClient();
+      const { data: ownRow, error } = await sb.from('profiles').select('role').eq('id', user.id).maybeSingle();
+      if (!error && ownRow) {
+        return ownRow.role === 'admin';
+      }
+      if (!error && !ownRow) {
+        const { data: anyAdmin } = await sb.from('profiles').select('id').eq('role', 'admin').limit(1);
+        if (Array.isArray(anyAdmin) && anyAdmin.length > 0) {
+          return false;
+        }
+      }
+    } catch {}
+  }
+
+  return true;
+}
+
 async function requireAuth(req, res, next) {
   const env = store.getSupabaseEnv();
   if (!env.configured || !env.hasPublishableKey) {
@@ -63,12 +100,11 @@ async function requireAuth(req, res, next) {
     }
     const u = data.user;
     const meta = u.user_metadata || {};
-    const adminEmail = store.cleanEnv(process.env.ADMIN_EMAIL).toLowerCase();
-    const isAdmin = !adminEmail || (u.email || '').toLowerCase() === adminEmail;
+    const isAdmin = await checkAdminAuthorization(u);
     req.user = {
       id: u.id,
       email: u.email || '',
-      name: meta.full_name || meta.name || (u.email ? u.email.split('@')[0] : 'User'),
+      name: meta.full_name || meta.name || (u.email ? u.email.split('@')[0] : 'Admin'),
       isAdmin,
       mode: 'supabase'
     };
@@ -79,8 +115,8 @@ async function requireAuth(req, res, next) {
 }
 
 function requireAdmin(req, res, next) {
-  if (req.user && req.user.isAdmin === false) {
-    return res.status(403).json({ error: 'Only an authorized administrator can modify global CRM settings.' });
+  if (!req.user || req.user.isAdmin !== true) {
+    return res.status(403).json({ error: 'Access denied: administrator privileges are required.' });
   }
   return next();
 }

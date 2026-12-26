@@ -26,14 +26,16 @@
 <div id="authView" hidden></div>
 
 <div id="appShell" hidden>
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
   <div class="app">
-    <aside class="side">
+    <aside class="side" id="sideDrawer">
       <div class="brand">
         <img class="bLogo" src="/icons/icon-192.png" alt="">
         <div>
           <b class="bName">MA Personal CRM</b>
           <small>Personal AI CRM</small>
         </div>
+        <button class="ib drawer-close" id="drawerCloseBtn" aria-label="Close menu"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <nav class="nav" id="snav" aria-label="Primary"></nav>
       <div class="sfoot">
@@ -51,6 +53,9 @@
 
     <div class="mainc">
       <header class="top">
+        <button class="ib menu-btn" id="menuBtn" aria-label="Open navigation menu" aria-expanded="false">
+          <svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
         <div class="mbrand">
           <img class="bLogo" src="/icons/icon-192.png" alt="">
           <b class="bName">MA Personal CRM</b>
